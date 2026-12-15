@@ -1,0 +1,13 @@
+name: astrbot_plugin_alice_steam
+display_name: 爱丽丝的Steam监控
+version: v1.0.0
+astrbot_version: ">=4.30.0,<5"
+author: Whereis-Alice
+desc: Steam 游戏公告、创意工坊更新和限时免费游戏订阅，支持网页管理与 AI 工具。
+support_platforms:
+  - aiocqhttp
+  - discord
+  - telegram
+  - qq_official
+  - satori
+repo: https://github.com/Whereis-Alice/astrbot_plugin_alice_steam

@@ -1,0 +1,6 @@
+Use case: logo-brand
+Asset type: square AstrBot plugin icon
+Primary request: Create a compact, polished app icon for an AstrBot plugin named “Alice’s Steam Monitor”. The central symbol must be the official Steam linked-circle emblem, rendered as a clean white mark.
+Composition: Show the complete Steam emblem, centered and comfortably inside the canvas with clear space on every side. Keep both the large lower-left ring and smaller upper-right ring fully visible, connected by the recognizable diagonal arm. Place the emblem inside a dark navy rounded-square tile with a restrained bright-blue circular accent and one small warm-gold star.
+Style: Simple, crisp, high-contrast logo artwork with a strong silhouette that remains recognizable when reduced to 64 pixels.
+Constraints: Do not crop, enlarge past the safe area, or distort the Steam emblem. No words, letters, watermark, extra symbols, controller, magnifying glass, character, or photorealistic texture.
