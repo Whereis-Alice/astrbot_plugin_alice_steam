@@ -1,4 +1,5 @@
-- Steam 的圆形连接标志搭配蓝色环与金色星芒
-- 模型：gpt-image-2.6-sunburst-4k
-- 尺寸：1024 × 1024；AstrBot 使用 512 × 512 版本
-- 提示词：见同目录 alice-steam-logo-prompt.txt
+- 采用用户提供的首版图像：明亮蓝色圆环、Steam 标志与金色星芒。
+- 模型：gpt-image-2.6-sunburst-4k。
+- 原图：1024 × 1024；插件与页面图标：512 × 512。
+- 原始生成提示词见同目录 alice-steam-logo-prompt.txt。
+- 最终选用的是首轮生成图像。
