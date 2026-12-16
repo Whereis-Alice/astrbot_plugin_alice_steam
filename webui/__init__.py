@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
 import re
+import uuid
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -72,6 +74,18 @@ class AliceSteamWebUI:
             ["POST"],
             "Delete an Alice Steam cached game cover",
         )
+        self.plugin.context.register_web_api(
+            f"/{_PLUGIN_ID}/poll/trigger",
+            self.trigger_poll,
+            ["POST"],
+            "Trigger an immediate Alice Steam poll cycle",
+        )
+        self.plugin.context.register_web_api(
+            f"/{_PLUGIN_ID}/resolve-names",
+            self.resolve_names,
+            ["POST"],
+            "Resolve Steam game names for AppIDs",
+        )
 
     def _schema(self) -> dict[str, Any]:
         try:
@@ -133,6 +147,8 @@ class AliceSteamWebUI:
                         "workshop_enabled": self.plugin._workshop_enabled(),
                         "free_games_enabled": self.plugin._free_games_enabled(),
                         "proxy_mode": str(self.plugin._cfg("proxy_mode", "system")),
+                        "poll_start_time": str(self.plugin._cfg("poll_start_time", "06:00")),
+                        "poll_interval_sec": int(self.plugin._get_poll_interval_sec()),
                     },
                     "sessions": sessions,
                     "session_count": len(sessions),
@@ -225,41 +241,43 @@ class AliceSteamWebUI:
         body = await request.json(default={})
         if not isinstance(body, dict) or not isinstance(body.get("groups"), dict):
             return error_response("请求配置格式无效")
-        if body.get("revision") is not None and body["revision"] != self._config_revision():
-            return error_response("配置已被其他页面或指令修改，请重新载入后再保存", status_code=409)
-        snapshot = deepcopy(dict(self.plugin.config))
-        try:
-            schema = self._schema()
-            groups = body["groups"]
-            unknown_groups = set(groups) - set(schema)
-            if unknown_groups:
-                return error_response("包含未知配置组")
+        if not hasattr(self.plugin, "_subscription_edit_lock"):
+            self.plugin._subscription_edit_lock = asyncio.Lock()
+        async with self.plugin._subscription_edit_lock:
+            if body.get("revision") is not None and body["revision"] != self._config_revision():
+                return error_response("配置已被其他页面或指令修改，请重新载入后再保存", status_code=409)
             snapshot = deepcopy(dict(self.plugin.config))
-            for group_name, values in groups.items():
-                if group_name == "subscription_settings":
-                    self._validate_sessions(values)
-                    continue
-                group_schema = schema.get(group_name)
-                if (
-                    not isinstance(values, dict)
-                    or not isinstance(group_schema, dict)
-                    or not isinstance(group_schema.get("items"), dict)
-                ):
-                    raise ValueError(f"{group_name} 配置格式无效")
-                self._validate_group(group_name, values, group_schema["items"], body)
-            self._apply_secret_changes(body)
-            self.plugin.config.save_config()
-            sync_tools = getattr(self.plugin, "_sync_llm_tools", None)
-            if callable(sync_tools):
-                sync_tools()
-        except (ValueError, TypeError) as exc:
-            self._restore_config(snapshot)
-            return error_response(str(exc))
-        except Exception as exc:
-            self._restore_config(snapshot)
-            self.plugin._log_warn("webui", "configuration save failed", error=exc)
-            return error_response("配置保存失败，原配置已恢复", status_code=500)
-        return json_response({"data": {"saved": True, "revision": self._config_revision()}})
+            try:
+                schema = self._schema()
+                groups = body["groups"]
+                unknown_groups = set(groups) - set(schema)
+                if unknown_groups:
+                    return error_response("包含未知配置组")
+                for group_name, values in groups.items():
+                    if group_name == "subscription_settings":
+                        self._validate_sessions(values)
+                        continue
+                    group_schema = schema.get(group_name)
+                    if (
+                        not isinstance(values, dict)
+                        or not isinstance(group_schema, dict)
+                        or not isinstance(group_schema.get("items"), dict)
+                    ):
+                        raise ValueError(f"{group_name} 配置格式无效")
+                    self._validate_group(group_name, values, group_schema["items"], body)
+                self._apply_secret_changes(body)
+                self.plugin.config.save_config()
+                sync_tools = getattr(self.plugin, "_sync_llm_tools", None)
+                if callable(sync_tools):
+                    sync_tools()
+            except (ValueError, TypeError) as exc:
+                self._restore_config(snapshot)
+                return error_response(str(exc))
+            except Exception as exc:
+                self._restore_config(snapshot)
+                self.plugin._log_warn("webui", "configuration save failed", error=exc)
+                return error_response("配置保存失败，原配置已恢复", status_code=500)
+            return json_response({"data": {"saved": True, "revision": self._config_revision()}})
 
     def _restore_config(self, snapshot: dict[str, Any]) -> None:
         try:
@@ -348,6 +366,14 @@ class AliceSteamWebUI:
                 "llm_timeout_sec": (5, 30),
                 "llm_input_max_chars": (1000, 20000),
                 "llm_round_timeout_sec": (30, 300),
+                "content_max_chars": (100, 10000),
+                "image_max_per_item": (0, 5),
+                "image_max_height": (80, 2000),
+                "image_download_timeout_sec": (1, 60),
+                "header_download_timeout_sec": (1, 60),
+                "prefetch_image_concurrency": (1, 16),
+                "prefetch_header_concurrency": (1, 16),
+                "failed_download_cooldown_sec": (0, 86400),
             }
             if key in limits:
                 low, high = limits[key]
@@ -357,7 +383,7 @@ class AliceSteamWebUI:
         if kind in {"string", "text"}:
             if not isinstance(value, str):
                 raise ValueError(f"{schema.get('description', key)} 必须为文本")
-            if len(value) > (10000 if key in {"llm_system_prompt", "llm_user_prompt"} else 2000):
+            if len(value) > (10000 if key in {"llm_prompt", "llm_system_prompt", "llm_user_prompt"} else 2000):
                 raise ValueError(f"{schema.get('description', key)} 内容过长")
             options = schema.get("options")
             if options and value not in options:
@@ -500,6 +526,13 @@ class AliceSteamWebUI:
                 ),
                 {},
             )
+            prev_token = str(previous.get("baseline_token") or "")
+            incoming_token = str(entry.get("baseline_token") or "")
+            resuming = previous.get("enabled") is False and entry.get("enabled", True) is True
+            if resuming and (not incoming_token or incoming_token == prev_token):
+                baseline_token = uuid.uuid4().hex
+            else:
+                baseline_token = incoming_token or prev_token
             cleaned_entry = deepcopy(entry)
             cleaned_entry.update(
                 {
@@ -510,7 +543,7 @@ class AliceSteamWebUI:
                     "workshop_item_ids": list(self.plugin._normalize_workshop_item_ids(entry.get("workshop_item_ids", []))),
                     "free_games_mode": free_mode,
                     "message_mode": mode,
-                    "baseline_token": str(entry.get("baseline_token") or previous.get("baseline_token") or ""),
+                    "baseline_token": baseline_token,
                 }
             )
             cleaned.append(cleaned_entry)
@@ -670,3 +703,35 @@ class AliceSteamWebUI:
             self.plugin._log_warn("webui", "cover deletion failed", appid=appid, error=exc)
             return error_response("封面删除失败", status_code=500)
         return json_response({"data": {"deleted": True}})
+
+    async def trigger_poll(self):
+        trigger = getattr(self.plugin, "trigger_manual_poll", None)
+        if not callable(trigger):
+            return error_response("当前版本不支持手动触发轮询", status_code=501)
+        ok, message = trigger()
+        if not ok:
+            return error_response(message, status_code=409)
+        return json_response({"data": {"triggered": True, "message": message}})
+
+    async def resolve_names(self):
+        body = await request.json(default={})
+        if not isinstance(body, dict) or not isinstance(body.get("appids"), list):
+            return error_response("请求参数必须包含 appids 列表")
+        raw_ids = body["appids"][:50]
+        appids = []
+        for raw in raw_ids:
+            try:
+                appid = self._normalize_steam_id(str(raw), "steam_appids")
+            except ValueError:
+                continue
+            if appid not in appids:
+                appids.append(appid)
+        if not appids:
+            return json_response({"data": {"names": {}}})
+        try:
+            await self.plugin._ensure_http_client()
+            resolved = await self.plugin._resolve_app_names(appids)
+        except Exception as exc:
+            self.plugin._log_warn("webui", "resolve app names failed", error=exc)
+            resolved = {appid: self.plugin._app_name_fallback(appid) for appid in appids}
+        return json_response({"data": {"names": resolved}})

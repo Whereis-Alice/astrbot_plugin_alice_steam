@@ -1,5 +1,13 @@
 # 更新日志
 
+## v1.1.0
+
+- 重构后端架构：将原 `main.py` 拆分为 `models.py`、`data_fetch.py`、`llm_summarizer.py`、`card_renderer.py`、`delivery.py` 等高内聚模块，降低耦合与维护成本。
+- 完全重制插件 WebUI（`pages/alice-steam/`）：采用 Master-Detail 双栏订阅管理工作台，支持会话一键启停、内联改备注、分段式推送偏好切换、带封面缩略图与名称联想的批量添加游戏、跨会话复制配置、独立游戏库与封面管理、分组 Tab 插件配置及一键立即轮询。
+- 新增 WebUI 接口：`POST /poll/trigger`（立即触发轮询）与 `POST /resolve-names`（实时解析新添加 AppID 名称）。
+- 修复多项细节隐患：WebUI 恢复暂停会话自动轮换 `baseline_token`、补全 `llm_prompt` 长度校验与渲染参数范围校验、配置写入与聊天指令共享锁保护、手动查询指令命中后调用 `event.stop_event()` 防止消息穿透、优化 LLM 写入意图校验。
+- 清理开发残留产物 `output/`，为 `requirements.txt` 补充最低依赖版本约束。
+
 ## v1.0.0
 
 - 以“爱丽丝的Steam监控”发布，独立插件标识、数据目录、API 与页面。

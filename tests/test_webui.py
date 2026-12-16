@@ -369,6 +369,8 @@ class WebUITest(unittest.IsolatedAsyncioTestCase):
         self.assertIn((f"{prefix}/covers", ("GET",)), routes)
         self.assertIn((f"{prefix}/covers/<appid>", ("GET",)), routes)
         self.assertIn((f"{prefix}/covers/<appid>/delete", ("POST",)), routes)
+        self.assertIn((f"{prefix}/poll/trigger", ("POST",)), routes)
+        self.assertIn((f"{prefix}/resolve-names", ("POST",)), routes)
         self.assertEqual(
             {tool.name for tool in llm_tools},
             {
@@ -383,6 +385,98 @@ class WebUITest(unittest.IsolatedAsyncioTestCase):
         plugin.config["llm_tools"]["llm_tools_enable"] = True
         plugin._sync_llm_tools()
         self.assertEqual(len(llm_tools), 3)
+
+    async def test_webui_resume_rotates_baseline_token(self):
+        self.config["subscription_settings"] = {
+            "sessions": [
+                {
+                    "__template_key": "session",
+                    "label": "暂停中的群",
+                    "umo": "qq-a:GroupMessage:100",
+                    "enabled": False,
+                    "steam_appids": ["730"],
+                    "workshop_item_ids": [],
+                    "free_games_mode": "inherit",
+                    "message_mode": "inherit",
+                    "baseline_token": "old-token",
+                }
+            ]
+        }
+        self.request.payload = {
+            "groups": {
+                "subscription_settings": {
+                    "sessions": [
+                        {
+                            "__template_key": "session",
+                            "label": "暂停中的群",
+                            "umo": "qq-a:GroupMessage:100",
+                            "enabled": True,
+                            "steam_appids": ["730"],
+                            "workshop_item_ids": [],
+                            "free_games_mode": "inherit",
+                            "message_mode": "inherit",
+                            "baseline_token": "old-token",
+                        }
+                    ]
+                }
+            }
+        }
+        result = await self.webui.save_settings()
+        self.assertEqual(result["status_code"], 200)
+        saved = self.config["subscription_settings"]["sessions"][0]
+        self.assertTrue(saved["enabled"])
+        self.assertNotEqual(saved["baseline_token"], "old-token")
+        self.assertTrue(bool(saved["baseline_token"]))
+
+    async def test_llm_prompt_allows_long_text_and_render_limits_reject_invalid(self):
+        self.request.payload = {
+            "groups": {
+                "content_processing": {
+                    "llm_prompt": "x" * 3500,
+                }
+            }
+        }
+        result = await self.webui.save_settings()
+        self.assertEqual(result["status_code"], 200)
+        self.assertEqual(len(self.config["content_processing"]["llm_prompt"]), 3500)
+
+        self.request.payload = {
+            "groups": {
+                "rendering_and_performance": {
+                    "prefetch_image_concurrency": 0,
+                }
+            }
+        }
+        result = await self.webui.save_settings()
+        self.assertEqual(result["status_code"], 400)
+
+    async def test_trigger_poll_and_resolve_names_endpoints(self):
+        self.plugin._poll_once = lambda: None
+
+        async def _fake_poll():
+            return None
+
+        self.plugin._poll_once = _fake_poll
+        res = await self.webui.trigger_poll()
+        self.assertEqual(res["status_code"], 200)
+        self.assertTrue(res["payload"]["data"]["triggered"])
+        if self.plugin._manual_poll_task is not None:
+            await self.plugin._manual_poll_task
+
+        async def _fake_resolve(appids):
+            return {aid: f"Game {aid}" for aid in appids}
+
+        self.plugin._resolve_app_names = _fake_resolve
+        self.plugin._ensure_http_client = _fake_poll
+        self.request.payload = {
+            "appids": ["730", "https://store.steampowered.com/app/570/Dota_2/", "bad"]
+        }
+        res = await self.webui.resolve_names()
+        self.assertEqual(res["status_code"], 200)
+        self.assertEqual(
+            res["payload"]["data"]["names"],
+            {"730": "Game 730", "570": "Game 570"},
+        )
 
 
 if __name__ == "__main__":

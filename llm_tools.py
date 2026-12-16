@@ -351,21 +351,42 @@ class AliceSteamSubscriptionsTool(FunctionTool):
         if not text:
             return False
         # A quoted/conditional discussion or a negated request must not become a write.
-        if any(word in text for word in ("不要", "不用", "别", "不想", "不需要", "如果", "假如", "能否", "会怎样", "会怎么样")):
+        if any(
+            word in text
+            for word in (
+                "不要",
+                "不用",
+                "别",
+                "不想",
+                "不需要",
+                "假如",
+                "能否",
+                "会怎样",
+                "会怎么样",
+                "don't",
+                "do not",
+                "not ",
+            )
+        ):
             return False
-        if not any(word in text for word in ("steam", "订阅", "监控", "推送", "游戏", "工坊")):
+        if "如果" in text and not any(phrase in text for phrase in ("如果可以", "如果方便", "如果行")):
+            return False
+        if not any(
+            word in text
+            for word in ("steam", "订阅", "监控", "推送", "游戏", "工坊", "game", "workshop", "subscribe", "subscription")
+        ):
             return False
         verbs = {
-            "add_game": ("添加", "订阅", "关注", "加入"),
-            "remove_game": ("删除", "退订", "取消", "移除"),
-            "add_workshop": ("添加", "订阅", "关注", "加入"),
-            "remove_workshop": ("删除", "退订", "取消", "移除"),
-            "pause": ("暂停", "停止推送"),
-            "resume": ("恢复", "继续推送"),
+            "add_game": ("添加", "订阅", "关注", "加入", "add", "subscribe"),
+            "remove_game": ("删除", "退订", "取消", "移除", "remove", "unsubscribe", "delete"),
+            "add_workshop": ("添加", "订阅", "关注", "加入", "add", "subscribe"),
+            "remove_workshop": ("删除", "退订", "取消", "移除", "remove", "unsubscribe", "delete"),
+            "pause": ("暂停", "停止推送", "pause"),
+            "resume": ("恢复", "继续推送", "resume"),
         }
         if not any(verb in text for verb in verbs[action]):
             return False
-        if action.startswith("add") and any(verb in text for verb in ("删除", "退订", "取消", "移除")):
+        if action.startswith("add") and any(verb in text for verb in ("删除", "退订", "取消", "移除", "remove", "unsubscribe", "delete")):
             return False
         if action in {"pause", "resume"}:
             return True

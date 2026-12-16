@@ -1,1152 +1,1746 @@
 (() => {
   "use strict";
 
-  const api = window.AstrBotPluginView;
-  const state = {
-    settings: null,
-    dashboard: null,
-    dirty: false,
-    subscriptionFilters: { query: "", platform: "all", type: "all", status: "all" },
-    selectedSessionIndex: null,
-    subscriptionTab: "games",
-    subscriptionSaving: false,
-    gameNames: Object.create(null),
-    clearSecrets: new Set(),
-    secretDraft: new Map(),
-  };
+  const bridge = window.AstrBotPluginView;
   const byId = (id) => document.getElementById(id);
 
-  async function get(path) {
-    if (!api) throw new Error("AstrBot Plugin Page Bridge 尚未就绪");
-    return api.apiGet(path);
+  const PAGE_META = {
+    overview: {
+      title: "运行概览",
+      subtitle: "实时掌握 Steam 公告、创意工坊与分会话推送状态",
+    },
+    subscriptions: {
+      title: "订阅管理",
+      subtitle: "按群聊与私聊独立编排 Steam 游戏、创意工坊与消息格式",
+    },
+    library: {
+      title: "游戏库与封面",
+      subtitle: "管理自定义游戏译名覆盖与本地游戏头图缓存",
+    },
+    settings: {
+      title: "插件配置",
+      subtitle: "全局推送策略、代理网络、大模型摘要与高级参数",
+    },
+  };
+
+  const SECRET_KEYS = new Set(["steam_web_api_key", "proxy_url"]);
+
+  const state = {
+    page: "overview",
+    dashboard: null,
+    settings: null,
+    games: [],
+    gamesLanguage: "schinese",
+    gameNameMap: Object.create(null),
+    coverCache: new Map(), // appid -> dataURL | null
+    coverLoading: new Set(),
+    // Subscriptions UI state
+    subFilter: { query: "", type: "all", platform: "all", status: "all" },
+    selectedIndex: null,
+    subSaving: false,
+    // Library UI state
+    libraryQuery: "",
+    // Settings UI state
+    activeSettingsGroup: "basic_settings",
+    settingsDraft: null,
+    secretDraft: new Map(),
+    clearSecrets: new Set(),
+    dirty: false,
+    savingSettings: false,
+  };
+
+  /* ==================== NETWORK & TOAST ==================== */
+  async function apiGet(path) {
+    if (!bridge) throw new Error("AstrBot Plugin Page Bridge 尚未就绪");
+    return bridge.apiGet(path);
   }
 
-  async function post(path, body) {
-    if (!api) throw new Error("AstrBot Plugin Page Bridge 尚未就绪");
-    return api.apiPost(path, body);
+  async function apiPost(path, body = {}) {
+    if (!bridge) throw new Error("AstrBot Plugin Page Bridge 尚未就绪");
+    return bridge.apiPost(path, body);
   }
 
-  function notify(message, type = "info") {
-    const node = byId("message");
-    node.textContent = message || "";
-    node.className = message ? `message ${type}` : "message";
-    if (message) window.setTimeout(() => { if (node.textContent === message) node.textContent = ""; }, 6000);
-  }
-
-  function escapeText(value) {
-    return String(value ?? "");
-  }
-
-  function setPage(name) {
-    const page = ["home", "subscriptions", "settings"].includes(name) ? name : "home";
-    byId("home-page").classList.toggle("hidden", page !== "home");
-    byId("subscriptions-page").classList.toggle("hidden", page !== "subscriptions");
-    byId("settings-page").classList.toggle("hidden", page !== "settings");
-    byId("page-title").textContent = { home: "运行概览", subscriptions: "订阅管理", settings: "插件配置" }[page];
-    document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.page === page));
-  }
-
-  function setSidebarCollapsed(collapsed) {
-    document.body.classList.toggle("sidebar-collapsed", collapsed);
-    const button = byId("sidebar-toggle");
-    button.setAttribute("aria-expanded", String(!collapsed));
-    button.setAttribute("aria-label", collapsed ? "展开侧栏" : "收起侧栏");
-    button.title = collapsed ? "展开侧栏" : "收起侧栏";
-    button.querySelector(".sidebar-toggle-icon").textContent = collapsed ? "»" : "«";
-  }
-
-  async function openSessionEditor(index) {
-    if (state.dirty && !window.confirm("当前有未保存的更改。放弃更改并打开订阅设置？")) return;
-    await loadSettings();
-    setPage("settings");
-    const group = document.querySelector('[data-group-key="subscription_settings"]');
-    if (group) group.open = true;
+  function toast(message, type = "info") {
+    if (!message) return;
+    const stack = byId("toast-stack");
+    const el = document.createElement("div");
+    el.className = `toast ${type}`;
+    el.textContent = String(message);
+    stack.append(el);
     window.setTimeout(() => {
-      const card = document.querySelector(`.session-edit-card[data-session-index="${index}"]`);
-      card?.scrollIntoView({ behavior: "smooth", block: "center" });
-      card?.querySelector("input,textarea,select")?.focus({ preventScroll: true });
-    }, 0);
+      el.style.opacity = "0";
+      el.style.transition = "opacity 0.2s ease";
+      window.setTimeout(() => el.remove(), 220);
+    }, 4200);
   }
 
-  async function openSubscriptionSettings() {
-    if (state.dirty && !window.confirm("当前有未保存的更改。放弃更改并打开订阅设置？")) return;
-    await loadSettings();
-    setPage("settings");
-    const group = document.querySelector('[data-group-key="subscription_settings"]');
-    if (group) {
-      group.open = true;
-      group.scrollIntoView({ behavior: "smooth", block: "start" });
+  function el(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs || {})) {
+      if (value === null || value === undefined || value === false) continue;
+      if (key === "class") node.className = value;
+      else if (key === "text") node.textContent = String(value);
+      else if (key === "dataset" && typeof value === "object") {
+        Object.assign(node.dataset, value);
+      } else if (key.startsWith("on") && typeof value === "function") {
+        node.addEventListener(key.slice(2).toLowerCase(), value);
+      } else if (key === "checked" || key === "disabled" || key === "selected") {
+        node[key] = Boolean(value);
+      } else {
+        node.setAttribute(key, String(value));
+      }
     }
-  }
-
-  function fmtDate(date) {
-    const parsed = new Date(`${date}T12:00:00`);
-    return new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", weekday: "short" }).format(parsed);
+    for (const child of children) {
+      if (child === null || child === undefined || child === false) continue;
+      node.append(typeof child === "string" ? document.createTextNode(child) : child);
+    }
+    return node;
   }
 
   function fmtDateTime(value) {
     if (!value) return "暂无记录";
-    const parsed = new Date(value);
-    if (Number.isNaN(parsed.getTime())) return String(value);
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return String(value);
     return new Intl.DateTimeFormat("zh-CN", {
       month: "numeric",
       day: "numeric",
       hour: "2-digit",
       minute: "2-digit",
-    }).format(parsed);
+      second: "2-digit",
+    }).format(d);
   }
 
-  function subscriptionEntries() {
-    return state.settings?.groups?.subscription_settings?.values?.sessions || [];
-  }
-
-  function copySubscriptionEntries(entries) {
-    return entries.map((entry) => ({
-      ...entry,
-      steam_appids: Array.isArray(entry?.steam_appids) ? [...entry.steam_appids] : [],
-      workshop_item_ids: Array.isArray(entry?.workshop_item_ids) ? [...entry.workshop_item_ids] : [],
-    }));
+  function fmtCalDate(dateStr) {
+    const d = new Date(`${dateStr}T12:00:00`);
+    if (Number.isNaN(d.getTime())) return dateStr;
+    return new Intl.DateTimeFormat("zh-CN", {
+      month: "numeric",
+      day: "numeric",
+      weekday: "short",
+    }).format(d);
   }
 
   function newBaselineToken() {
     if (window.crypto?.randomUUID) return window.crypto.randomUUID().replaceAll("-", "");
-    if (window.crypto?.getRandomValues) {
-      const bytes = new Uint8Array(16);
-      window.crypto.getRandomValues(bytes);
-      return [...bytes].map((value) => value.toString(16).padStart(2, "0")).join("");
-    }
-    return `${Date.now()}${Math.random().toString(16).slice(2)}`;
+    return `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`;
   }
 
-  async function writeSubscriptionEntries(entries, successMessage, selectedIndex = state.selectedSessionIndex) {
-    if (state.subscriptionSaving) return false;
+  function parseBatchSteamInputs(raw, kind) {
+    const tokens = String(raw || "")
+      .split(/[\s,，;；\n\r]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const ids = [];
+    const invalid = [];
+    for (const token of tokens) {
+      let id = "";
+      if (/^[0-9]{1,12}$/.test(token) && Number(token) > 0) {
+        id = token;
+      } else {
+        try {
+          const u = new URL(token);
+          const host = u.hostname.toLowerCase();
+          if (kind === "game" && (host === "store.steampowered.com" || host === "steampowered.com")) {
+            const m = u.pathname.match(/^\/app\/([0-9]{1,12})(?:\/|$)/);
+            if (m) id = m[1];
+          } else if (kind === "workshop" && (host === "steamcommunity.com" || host === "www.steamcommunity.com")) {
+            const p = u.pathname.replace(/\/+$/, "");
+            if (p === "/sharedfiles/filedetails" || p === "/workshop/filedetails") {
+              const qid = u.searchParams.get("id") || "";
+              if (/^[0-9]{1,12}$/.test(qid) && Number(qid) > 0) id = qid;
+            }
+          }
+        } catch (_) {
+          // ignore parse error
+        }
+      }
+      if (id) {
+        if (!ids.includes(id)) ids.push(id);
+      } else {
+        invalid.push(token);
+      }
+    }
+    return { ids, invalid };
+  }
+
+  /* ==================== COVER LAZY LOADER ==================== */
+  async function loadCoverDataUrl(appid) {
+    if (state.coverCache.has(appid)) return state.coverCache.get(appid);
+    if (state.coverLoading.has(appid)) return null;
+    state.coverLoading.add(appid);
+    try {
+      const res = await apiGet(`/covers/${encodeURIComponent(appid)}`);
+      const data = res?.data;
+      if (data?.base64) {
+        const url = `data:${data.content_type || "image/jpeg"};base64,${data.base64}`;
+        state.coverCache.set(appid, url);
+        return url;
+      }
+      state.coverCache.set(appid, null);
+      return null;
+    } catch (_) {
+      state.coverCache.set(appid, null);
+      return null;
+    } finally {
+      state.coverLoading.delete(appid);
+    }
+  }
+
+  function hydrateCover(container, appid, fallbackText) {
+    if (!appid) return;
+    if (state.coverCache.has(appid)) {
+      const cached = state.coverCache.get(appid);
+      if (cached) {
+        container.replaceChildren(el("img", { src: cached, alt: fallbackText || appid, loading: "lazy" }));
+      }
+      return;
+    }
+    loadCoverDataUrl(appid).then((url) => {
+      if (url && container.isConnected) {
+        container.replaceChildren(el("img", { src: url, alt: fallbackText || appid, loading: "lazy" }));
+      }
+    });
+  }
+
+  /* ==================== NAVIGATION ==================== */
+  function setPage(name) {
+    const target = PAGE_META[name] ? name : "overview";
+    state.page = target;
+    for (const key of Object.keys(PAGE_META)) {
+      byId(`page-${key}`).classList.toggle("hidden", key !== target);
+    }
+    document.querySelectorAll(".nav-item").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.page === target);
+    });
+    byId("page-title").textContent = PAGE_META[target].title;
+    byId("page-subtitle").textContent = PAGE_META[target].subtitle;
+
+    if (target === "subscriptions") renderSubscriptionsPage();
+    if (target === "library") renderLibraryPage();
+    if (target === "settings") renderSettingsPage();
+  }
+
+  /* ==================== DATA LOADING ==================== */
+  async function loadAllData(silent = false) {
+    try {
+      const [dashRes, setRes, gamesRes] = await Promise.all([
+        apiGet("/dashboard"),
+        apiGet("/settings"),
+        apiGet("/games").catch(() => ({ data: { items: [], language: "schinese" } })),
+      ]);
+      state.dashboard = dashRes?.data || null;
+      applySettingsResponse(setRes?.data || null);
+      applyGamesResponse(gamesRes?.data || { items: [], language: "schinese" });
+      renderGlobalStatus();
+      renderOverviewPage();
+      if (state.page === "subscriptions") renderSubscriptionsPage();
+      if (state.page === "library") renderLibraryPage();
+      if (state.page === "settings") renderSettingsPage();
+    } catch (error) {
+      if (!silent) toast(error?.message || "加载插件数据失败", "error");
+      byId("status-pill").textContent = "连接失败";
+      byId("status-pill").className = "status-pill err";
+    }
+  }
+
+  function applySettingsResponse(data) {
+    if (!data) return;
+    state.settings = data;
+    state.settingsDraft = structuredClone(data.groups || {});
+    state.secretDraft.clear();
+    state.clearSecrets.clear();
+    setDirty(false);
+  }
+
+  function applyGamesResponse(data) {
+    state.games = Array.isArray(data?.items) ? data.items : [];
+    state.gamesLanguage = data?.language || "schinese";
+    const map = Object.create(null);
+    for (const item of state.games) {
+      if (item?.appid && item?.name) map[item.appid] = item.name;
+    }
+    state.gameNameMap = map;
+    const langInput = document.querySelector('#library-name-form input[name="language"]');
+    if (langInput && !langInput.value) langInput.value = state.gamesLanguage;
+  }
+
+  function renderGlobalStatus() {
+    const d = state.dashboard;
+    if (!d) return;
+    const pill = byId("status-pill");
+    const dot = byId("sidebar-live-dot");
+    const txt = byId("sidebar-live-text");
+    const badge = byId("nav-session-badge");
+    badge.textContent = String(d.session_count || 0);
+
+    if (!d.enabled) {
+      pill.textContent = "插件已停用";
+      pill.className = "status-pill warn";
+      dot.className = "live-dot warn";
+      txt.textContent = "插件已停用";
+      return;
+    }
+    const status = d.runtime?.status || "waiting";
+    if (status === "running") {
+      pill.textContent = "轮询执行中";
+      pill.className = "status-pill ok";
+      dot.className = "live-dot ok";
+      txt.textContent = "轮询执行中";
+    } else if (status === "failed") {
+      pill.textContent = "最近轮询异常";
+      pill.className = "status-pill err";
+      dot.className = "live-dot err";
+      txt.textContent = "最近轮询异常";
+    } else {
+      pill.textContent = d.uses_global ? "全局模式运行中" : `分会话运行 · ${d.enabled_session_count}/${d.session_count}`;
+      pill.className = "status-pill ok";
+      dot.className = "live-dot ok";
+      txt.textContent = "运行正常";
+    }
+  }
+
+  /* ==================== 1. OVERVIEW PAGE ==================== */
+  function renderOverviewPage() {
+    const d = state.dashboard;
+    if (!d) return;
+
+    // Calculate unique games/workshop across enabled sessions or global
+    const sessions = sessionModels();
+    const activeSessions = sessions.filter((s) => s.enabled);
+    const uniqueGames = new Set();
+    const uniqueWorkshop = new Set();
+    if (d.uses_global) {
+      (state.settings?.groups?.game_updates?.values?.steam_appids || []).forEach((id) => uniqueGames.add(id));
+      if (d.global?.workshop_enabled) {
+        (state.settings?.groups?.workshop_updates?.values?.workshop_item_ids || []).forEach((id) => uniqueWorkshop.add(id));
+      }
+    } else {
+      for (const s of activeSessions) {
+        s.games.forEach((id) => uniqueGames.add(id));
+        if (d.global?.workshop_enabled) s.workshop.forEach((id) => uniqueWorkshop.add(id));
+      }
+    }
+
+    const kpiGrid = byId("kpi-grid");
+    kpiGrid.replaceChildren(
+      kpiCard(
+        "运行模式",
+        d.enabled ? (d.uses_global ? "全局推送" : "分会话分发") : "已停用",
+        d.uses_global ? "未配置独立会话卡片" : "仅向已启用的会话卡片推送",
+        d.enabled ? "ok" : "warn"
+      ),
+      kpiCard(
+        "订阅会话",
+        `${d.enabled_session_count} / ${d.session_count}`,
+        d.session_count ? `${d.session_count - d.enabled_session_count} 个已暂停` : "点击「订阅管理」添加会话",
+        "info"
+      ),
+      kpiCard(
+        "活跃监控来源",
+        `${uniqueGames.size} 游戏 · ${uniqueWorkshop.size} 工坊`,
+        `限免推送：${d.free_games_enabled ? "全局开启" : "全局关闭"}`,
+        "info"
+      ),
+      kpiCard(
+        "轮询计划",
+        `每 ${Math.round((d.global?.poll_interval_sec || 600) / 60)} 分钟`,
+        `起始 ${d.global?.poll_start_time || "06:00"} · 代理 ${d.global?.proxy_mode || "system"}`,
+        "info"
+      )
+    );
+
+    // Runtime card
+    const rt = d.runtime || {};
+    const statusMap = {
+      waiting: ["等待下次轮询", "info"],
+      running: ["正在巡检中", "ok"],
+      success: ["上次巡检成功", "ok"],
+      failed: ["上次巡检失败", "err"],
+    };
+    const [badgeText, badgeCls] = statusMap[rt.status] || ["未知状态", ""];
+    const pollBadge = byId("poll-status-badge");
+    pollBadge.textContent = badgeText;
+    pollBadge.className = `badge ${badgeCls}`;
+
+    byId("runtime-grid").replaceChildren(
+      runtimeBox("上次开始", fmtDateTime(rt.last_started)),
+      runtimeBox("上次完成", fmtDateTime(rt.last_finished)),
+      runtimeBox("下次计划", fmtDateTime(rt.next_run)),
+      runtimeBox("创意工坊监控", d.global?.workshop_enabled ? "已开启" : "已关闭")
+    );
+
+    const errBox = byId("runtime-error");
+    if (rt.last_error) {
+      errBox.textContent = rt.last_error;
+      errBox.classList.remove("hidden");
+    } else {
+      errBox.classList.add("hidden");
+    }
+
+    // Active sessions preview
+    const ovList = byId("overview-sessions");
+    const modeHint = byId("overview-mode-hint");
+    if (!sessions.length) {
+      modeHint.textContent = "当前使用全局配置，尚未创建分会话订阅";
+      ovList.replaceChildren(
+        el(
+          "div",
+          { class: "empty-state", style: "padding: 20px 12px;" },
+          el("p", { class: "muted", text: "添加群聊或私聊后，可在这里快速预览每个会话的关注清单。" }),
+          el("button", {
+            class: "btn btn-primary btn-sm",
+            type: "button",
+            text: "前往添加会话",
+            onClick: () => {
+              setPage("subscriptions");
+              openAddSessionDialog();
+            },
+          })
+        )
+      );
+    } else {
+      modeHint.textContent = `共 ${sessions.length} 个会话，点击任意项直接管理`;
+      const preview = [...sessions]
+        .sort((a, b) => Number(b.enabled) - Number(a.enabled) || (a.conversation_type === "group" ? -1 : 1))
+        .slice(0, 5);
+      ovList.replaceChildren(
+        ...preview.map((s) =>
+          el(
+            "div",
+            {
+              class: "ov-session-row",
+              onClick: () => {
+                state.selectedIndex = s.index;
+                setPage("subscriptions");
+              },
+            },
+            el(
+              "div",
+              { class: "ov-session-main" },
+              el("span", { class: `live-dot ${!s.valid ? "err" : s.enabled ? "ok" : ""}` }),
+              el(
+                "div",
+                { style: "min-width:0" },
+                el("strong", { text: s.displayName }),
+                el("small", { text: `${s.conversation_label} · ${s.platform}` })
+              )
+            ),
+            el(
+              "div",
+              { class: "ov-session-counts" },
+              el("span", { class: "tag", text: `${s.games.length} 游戏` }),
+              s.workshop.length ? el("span", { class: "tag", text: `${s.workshop.length} 工坊` }) : null
+            )
+          )
+        )
+      );
+    }
+
+    // 7-day free games calendar
+    const cal = Array.isArray(d.calendar) ? d.calendar : [];
+    const calGrid = byId("calendar-grid");
+    const todayStr = new Date().toISOString().slice(0, 10);
+    let totalFree = 0;
+    calGrid.replaceChildren(
+      ...cal.map((day) => {
+        const items = Array.isArray(day.items) ? day.items : [];
+        totalFree += items.length;
+        const isToday = day.date === todayStr;
+        const itemNodes = items.length
+          ? items.map((item) =>
+              item.url
+                ? el("a", {
+                    class: "cal-item",
+                    href: item.url,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    title: item.title || "Steam 限免活动",
+                    text: item.title || "Steam 限免活动",
+                  })
+                : el("span", { class: "cal-item", text: item.title || "Steam 限免活动" })
+            )
+          : [el("div", { class: "cal-empty", text: day.observed ? "当日无限免" : "暂无记录" })];
+
+        return el(
+          "div",
+          { class: `cal-day${isToday ? " today" : ""}` },
+          el(
+            "div",
+            { class: "cal-day-head" },
+            el("span", { text: fmtCalDate(day.date) }),
+            isToday ? el("span", { class: "badge info", style: "padding:1px 6px;font-size:10px;", text: "今天" }) : null
+          ),
+          el("div", { class: "cal-items" }, ...itemNodes)
+        );
+      })
+    );
+    byId("calendar-badge").textContent = totalFree ? `近 7 天共 ${totalFree} 项` : "近 7 天暂无活动";
+  }
+
+  function kpiCard(label, value, sub, tone) {
+    return el(
+      "div",
+      { class: "kpi-card" },
+      el("div", { class: "kpi-label" }, el("span", { text: label }), el("span", { class: `live-dot ${tone || ""}` })),
+      el("div", { class: "kpi-value", text: value }),
+      el("div", { class: "kpi-sub", text: sub })
+    );
+  }
+
+  function runtimeBox(label, value) {
+    return el("div", { class: "runtime-item" }, el("span", { text: label }), el("strong", { text: value }));
+  }
+
+  /* ==================== 2. SUBSCRIPTIONS MASTER-DETAIL ==================== */
+  function rawSessionEntries() {
+    const list = state.settings?.groups?.subscription_settings?.values?.sessions;
+    return Array.isArray(list) ? list : [];
+  }
+
+  function sessionModels() {
+    const summaries = Array.isArray(state.dashboard?.sessions) ? state.dashboard.sessions : [];
+    const entries = rawSessionEntries();
+    return summaries.map((sum) => {
+      const entry = entries[sum.entry_index] || {};
+      const games = Array.isArray(entry.steam_appids) ? entry.steam_appids.map(String) : [];
+      const workshop = Array.isArray(entry.workshop_item_ids) ? entry.workshop_item_ids.map(String) : [];
+      const label = String(sum.label || entry.label || "").trim();
+      return {
+        index: sum.entry_index,
+        entry,
+        label,
+        displayName: label || `${sum.conversation_label || "会话"} · ${sum.platform || "unknown"}`,
+        target: sum.target || "会话标识无效",
+        platform: sum.platform || "unknown",
+        conversation_type: sum.conversation_type || "other",
+        conversation_label: sum.conversation_label || "其他会话",
+        enabled: Boolean(sum.enabled),
+        valid: Boolean(sum.valid),
+        free_games_mode: sum.free_games_mode || entry.free_games_mode || "inherit",
+        message_mode: sum.message_mode || entry.message_mode || "inherit",
+        games,
+        workshop,
+      };
+    });
+  }
+
+  function cloneEntries(entries) {
+    return entries.map((e) => ({
+      ...e,
+      steam_appids: Array.isArray(e?.steam_appids) ? [...e.steam_appids] : [],
+      workshop_item_ids: Array.isArray(e?.workshop_item_ids) ? [...e.workshop_item_ids] : [],
+    }));
+  }
+
+  async function saveSubscriptionEntries(nextEntries, successMsg, nextSelectedIndex = state.selectedIndex) {
+    if (state.subSaving) return false;
     if (state.dirty) {
-      notify("插件配置页有未保存的修改。请先保存或放弃这些修改，再管理订阅。", "error");
+      toast("「插件配置」页有未保存修改，请先保存或放弃后再编辑订阅。", "error");
       return false;
     }
     const revision = state.settings?.revision;
     if (!revision) {
-      notify("配置版本尚未载入，请重新打开订阅管理后再试。", "error");
+      toast("配置版本尚未就绪，请先刷新页面。", "error");
       return false;
     }
-    state.subscriptionSaving = true;
+    state.subSaving = true;
     try {
-      await post("/settings", {
+      await apiPost("/settings", {
         revision,
-        groups: { subscription_settings: { sessions: entries } },
+        groups: { subscription_settings: { sessions: nextEntries } },
       });
-      state.selectedSessionIndex = selectedIndex;
-      state.dirty = false;
-      renderSettings(await get("/settings"));
-      renderDashboard(await get("/dashboard"));
-      notify(successMessage, "success");
+      state.selectedIndex = nextSelectedIndex;
+      await loadAllData(true);
+      toast(successMsg, "success");
       return true;
     } catch (error) {
-      if (/配置已被其他页面或指令修改/.test(error.message || "")) {
-        try {
-          renderSettings(await get("/settings"));
-          renderDashboard(await get("/dashboard"));
-        } catch (_) { /* Keep the original conflict message visible. */ }
-        notify("配置刚刚在其他位置更新，页面已重新载入；请核对后再操作。", "error");
+      if (/配置已被其他页面或指令修改/.test(error?.message || "")) {
+        await loadAllData(true);
+        toast("配置刚刚在其他位置更新，已自动刷新，请核对后再操作。", "error");
       } else {
-        notify(error.message || "订阅保存失败。", "error");
+        toast(error?.message || "保存订阅失败", "error");
       }
       return false;
     } finally {
-      state.subscriptionSaving = false;
-      if (state.dashboard) renderSubscriptionManager(state.dashboard);
+      state.subSaving = false;
+      if (state.page === "subscriptions") renderSubscriptionsPage();
     }
   }
 
-  function renderSelectedSession(session) {
-    const host = byId("selected-session");
-    host.replaceChildren();
-    if (!session) {
-      const empty = document.createElement("div");
-      empty.className = "subscription-empty selected-session-empty";
-      const heading = document.createElement("strong");
-      const copy = document.createElement("p");
-      const action = document.createElement("button");
-      action.type = "button";
-      action.className = "secondary";
-      if (!(state.dashboard?.sessions || []).length) {
-        heading.textContent = "还没有单独的订阅会话";
-        copy.textContent = "当前推送使用全局配置。添加会话后，可以为每个群聊单独管理游戏、工坊和推送方式。";
-        action.className = "primary";
-        action.textContent = "添加会话";
-        action.addEventListener("click", () => byId("add-session-dialog").showModal());
-      } else {
-        heading.textContent = "没有符合筛选条件的会话";
-        copy.textContent = "可清除搜索或切换会话类型，查看其他订阅目标。";
-        action.textContent = "显示全部会话";
-        action.addEventListener("click", () => {
-          state.subscriptionFilters = { query: "", platform: "all", type: "all", status: "all" };
-          renderSubscriptionManager(state.dashboard);
-        });
+  function renderSubscriptionsPage() {
+    const all = sessionModels();
+    byId("sub-count-label").textContent = `共 ${all.length} 个会话`;
+
+    // Sync platform dropdown options
+    const platformSel = byId("sub-platform-filter");
+    const platforms = [...new Set(all.map((s) => s.platform).filter(Boolean))].sort();
+    const curPlatform = state.subFilter.platform;
+    platformSel.replaceChildren(
+      el("option", { value: "all", text: "全部平台" }),
+      ...platforms.map((p) => el("option", { value: p, text: p, selected: p === curPlatform }))
+    );
+    if (curPlatform !== "all" && !platforms.includes(curPlatform)) {
+      state.subFilter.platform = "all";
+      platformSel.value = "all";
+    }
+
+    // Global banner
+    const banner = byId("sub-global-banner");
+    if (!all.length) {
+      banner.textContent = "当前未配置分会话卡片，插件正使用「全局配置」向推送 UMO 列表发送更新。添加任意会话后将切换为分会话独占模式。";
+      banner.classList.remove("hidden");
+    } else {
+      banner.classList.add("hidden");
+    }
+
+    // Filter sessions
+    const q = state.subFilter.query.trim().toLowerCase();
+    const filtered = all.filter((s) => {
+      if (state.subFilter.type !== "all" && s.conversation_type !== state.subFilter.type) return false;
+      if (state.subFilter.platform !== "all" && s.platform !== state.subFilter.platform) return false;
+      if (state.subFilter.status === "enabled" && (!s.enabled || !s.valid)) return false;
+      if (state.subFilter.status === "paused" && (s.enabled || !s.valid)) return false;
+      if (state.subFilter.status === "invalid" && s.valid) return false;
+      if (q) {
+        const hay = [
+          s.displayName,
+          s.platform,
+          s.target,
+          ...s.games,
+          ...s.games.map((id) => state.gameNameMap[id] || ""),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
       }
-      empty.append(heading, copy, action);
-      host.append(empty);
+      return true;
+    });
+
+    // Ensure valid selection
+    let selected = filtered.find((s) => s.index === state.selectedIndex) || null;
+    if (!selected && filtered.length) {
+      selected = filtered[0];
+      state.selectedIndex = selected.index;
+    }
+
+    // Render left master list
+    const listEl = byId("sub-session-list");
+    if (!filtered.length) {
+      listEl.replaceChildren(
+        el(
+          "div",
+          { class: "empty-state", style: "padding: 28px 10px;" },
+          el("p", {
+            class: "muted",
+            text: all.length ? "没有匹配的会话，请调整筛选条件。" : "还没有独立订阅会话。",
+          })
+        )
+      );
+    } else {
+      listEl.replaceChildren(
+        ...filtered.map((s) => {
+          const isActive = selected && s.index === selected.index;
+          const toggle = el(
+            "label",
+            {
+              class: "switch",
+              title: s.enabled ? "点击暂停推送" : "点击恢复推送",
+              onClick: (ev) => ev.stopPropagation(),
+            },
+            el("input", {
+              type: "checkbox",
+              checked: s.enabled,
+              disabled: !s.valid || state.subSaving,
+              onChange: (ev) => toggleSessionEnabled(s.index, ev.target.checked),
+            }),
+            el("span", { class: "switch-track" })
+          );
+
+          const typeCls = s.conversation_type === "group" ? "group" : s.conversation_type === "private" ? "private" : "";
+          const freeActive = state.dashboard?.free_games_enabled && s.free_games_mode !== "off";
+
+          return el(
+            "div",
+            {
+              class: `sub-item${isActive ? " active" : ""}`,
+              role: "option",
+              "aria-selected": String(Boolean(isActive)),
+              onClick: () => {
+                state.selectedIndex = s.index;
+                renderSubscriptionsPage();
+              },
+            },
+            el(
+              "div",
+              { class: "sub-item-top" },
+              el(
+                "div",
+                { class: "sub-item-title" },
+                el("span", { class: `live-dot ${!s.valid ? "err" : s.enabled ? "ok" : ""}` }),
+                el("strong", { text: s.displayName, title: s.displayName })
+              ),
+              toggle
+            ),
+            el(
+              "div",
+              { class: "sub-item-meta" },
+              el("span", { class: `tag ${typeCls}`, text: s.conversation_label }),
+              el("span", { class: "tag", text: s.platform }),
+              el("span", { class: "tag", text: `${s.games.length} 游戏` }),
+              s.workshop.length ? el("span", { class: "tag", text: `${s.workshop.length} 工坊` }) : null,
+              freeActive ? el("span", { class: "tag free", text: "限免" }) : null,
+              !s.valid ? el("span", { class: "badge err", style: "padding:1px 6px;font-size:10.5px;", text: "格式异常" }) : null
+            )
+          );
+        })
+      );
+    }
+
+    renderSubscriptionDetail(selected, all);
+  }
+
+  function renderSubscriptionDetail(session, allSessions) {
+    const host = byId("sub-detail");
+    if (!session) {
+      host.replaceChildren(
+        el(
+          "div",
+          { class: "empty-state" },
+          el("h3", { text: allSessions.length ? "选择一个会话开始管理" : "开始配置分会话订阅" }),
+          el("p", {
+            class: "muted",
+            text: allSessions.length
+              ? "在左侧列表中点击任意群聊或私聊，即可编辑其关注的游戏、创意工坊与推送样式。"
+              : "点击下方按钮添加第一个群聊或私聊 UMO，为其定制独立的 Steam 动态推送。",
+          }),
+          el("button", {
+            class: "btn btn-primary",
+            type: "button",
+            text: "＋ 添加会话",
+            onClick: openAddSessionDialog,
+          })
+        )
+      );
       return;
     }
 
-    const entryIndex = session.entry_index;
-    const entry = session.entry || {};
-    const type = session.conversation_type || "other";
-    const typeLabel = { group: "群聊", private: "私聊", other: "其他会话" }[type];
-    const canWrite = Boolean(session.valid && state.settings?.revision);
-    const card = document.createElement("section");
-    card.className = "selected-session-card";
-    const header = document.createElement("div");
-    header.className = "selected-session-header";
-    const identity = document.createElement("div");
-    identity.className = "selected-session-identity";
-    const icon = document.createElement("span");
-    icon.className = `conversation-icon icon-${type}`;
-    icon.setAttribute("aria-hidden", "true");
-    icon.textContent = type === "group" ? "群" : type === "private" ? "私" : "会";
-    const heading = document.createElement("div");
-    const title = document.createElement("h3");
-    title.textContent = session.label || `${typeLabel}订阅`;
-    const subtitle = document.createElement("p");
-    subtitle.textContent = `${typeLabel} · ${session.platform || "未知平台"} · ${session.target}`;
-    heading.append(title, subtitle);
-    identity.append(icon, heading);
+    const idx = session.index;
+    const canWrite = Boolean(session.valid && state.settings?.revision && !state.subSaving);
 
-    const actions = document.createElement("div");
-    actions.className = "selected-session-actions";
-    const enabledLabel = document.createElement("label");
-    enabledLabel.className = `push-switch${entry.enabled === false ? " is-off" : ""}`;
-    const enabledToggle = document.createElement("input");
-    enabledToggle.id = "subscription-enabled-toggle";
-    enabledToggle.type = "checkbox";
-    enabledToggle.checked = entry.enabled !== false;
-    enabledToggle.disabled = !canWrite;
-    enabledToggle.setAttribute("aria-label", "启用此会话的自动推送");
-    const switchVisual = document.createElement("span");
-    switchVisual.className = "push-switch-track";
-    const switchText = document.createElement("span");
-    switchText.textContent = entry.enabled === false ? "推送已暂停" : "推送已启用";
-    enabledLabel.append(enabledToggle, switchVisual, switchText);
-    enabledToggle.addEventListener("change", () => {
-      const next = copySubscriptionEntries(subscriptionEntries());
-      const resuming = enabledToggle.checked && next[entryIndex]?.enabled === false;
-      next[entryIndex].enabled = enabledToggle.checked;
-      if (resuming) next[entryIndex].baseline_token = newBaselineToken();
-      writeSubscriptionEntries(next, enabledToggle.checked ? "已恢复此会话的自动推送。" : "已暂停此会话的自动推送。");
-    });
-    const removeSession = document.createElement("button");
-    removeSession.type = "button";
-    removeSession.className = "danger-button";
-    removeSession.textContent = "删除会话";
-    removeSession.disabled = !canWrite;
-    removeSession.addEventListener("click", async () => {
-      if (!window.confirm(`删除“${session.label || typeLabel}”的订阅规则？此操作不会删除其他会话。`)) return;
-      const next = copySubscriptionEntries(subscriptionEntries());
-      next.splice(entryIndex, 1);
-      await writeSubscriptionEntries(next, "会话订阅已删除。", null);
-    });
-    actions.append(enabledLabel, removeSession);
-    header.append(identity, actions);
-
-    const content = document.createElement("div");
-    content.className = "selected-session-content";
-    if (!session.valid) {
-      const warning = document.createElement("div");
-      warning.className = "subscription-edit-warning";
-      warning.textContent = "这条规则的配置格式有误，无法安全保存。请先在插件配置中修复。";
-      const repair = document.createElement("button");
-      repair.type = "button";
-      repair.className = "secondary";
-      repair.textContent = "打开配置修复";
-      repair.addEventListener("click", () => openSubscriptionSettings().catch((error) => notify(error.message, "error")));
-      warning.append(repair);
-      content.append(warning);
-    }
-
-    const preferences = document.createElement("form");
-    preferences.className = "session-preferences-form";
-    preferences.id = "session-preferences-form";
-    const labelField = document.createElement("label");
-    labelField.textContent = "会话备注";
-    const labelInput = document.createElement("input");
-    labelInput.name = "label";
-    labelInput.maxLength = 80;
-    labelInput.value = entry.label || "";
-    labelInput.placeholder = "给这个群聊起个容易认的名字";
-    labelInput.disabled = !canWrite;
-    labelField.append(labelInput);
-    const freeField = document.createElement("label");
-    freeField.textContent = "免费游戏通知";
-    const freeSelect = document.createElement("select");
-    freeSelect.name = "free_games_mode";
-    [["inherit", "继承全局"], ["on", "开启"], ["off", "关闭"]].forEach(([value, text]) => freeSelect.add(new Option(text, value)));
-    freeSelect.value = entry.free_games_mode || "inherit";
-    freeSelect.disabled = !canWrite;
-    const freeHint = document.createElement("small");
-    freeHint.className = "session-setting-hint";
-    freeHint.textContent = "全局开关关闭时，本会话也不会收到免费游戏。";
-    freeField.append(freeSelect, freeHint);
-    const modeField = document.createElement("label");
-    modeField.textContent = "消息格式";
-    const modeSelect = document.createElement("select");
-    modeSelect.name = "message_mode";
-    [["inherit", "继承全局"], ["card", "图片卡片"], ["text", "文字"]].forEach(([value, text]) => modeSelect.add(new Option(text, value)));
-    modeSelect.value = entry.message_mode || "inherit";
-    modeSelect.disabled = !canWrite;
-    modeField.append(modeSelect);
-    const savePreferences = document.createElement("button");
-    savePreferences.type = "submit";
-    savePreferences.className = "secondary";
-    savePreferences.textContent = "保存会话设置";
-    savePreferences.disabled = !canWrite;
-    preferences.append(labelField, freeField, modeField, savePreferences);
-    preferences.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const next = copySubscriptionEntries(subscriptionEntries());
-      next[entryIndex].label = labelInput.value.trim();
-      next[entryIndex].free_games_mode = freeSelect.value;
-      next[entryIndex].message_mode = modeSelect.value;
-      await writeSubscriptionEntries(next, "会话设置已保存。");
-    });
-    content.append(preferences);
-
-    const section = document.createElement("section");
-    section.className = "session-subscriptions";
-    const sectionHeader = document.createElement("div");
-    sectionHeader.className = "session-subscriptions-heading";
-    const sectionCopy = document.createElement("div");
-    const sectionTitle = document.createElement("h3");
-    sectionTitle.textContent = "订阅内容";
-    const sectionHint = document.createElement("p");
-    sectionHint.textContent = "直接在这里添加、移除这个会话关注的游戏和创意工坊项目。";
-    sectionCopy.append(sectionTitle, sectionHint);
-    const tabs = document.createElement("div");
-    tabs.className = "subscription-content-tabs";
-    [["games", "游戏公告", entry.steam_appids?.length || 0], ["workshop", "创意工坊", entry.workshop_item_ids?.length || 0]].forEach(([key, label, count]) => {
-      const tab = document.createElement("button");
-      tab.type = "button";
-      tab.className = `subscription-content-tab${state.subscriptionTab === key ? " active" : ""}`;
-      tab.setAttribute("aria-pressed", String(state.subscriptionTab === key));
-      tab.textContent = `${label} ${count}`;
-      tab.addEventListener("click", () => {
-        state.subscriptionTab = key;
-        renderSelectedSession(session);
-      });
-      tabs.append(tab);
-    });
-    sectionHeader.append(sectionCopy, tabs);
-
-    const kind = state.subscriptionTab === "workshop" ? "workshop" : "games";
-    const field = kind === "games" ? "steam_appids" : "workshop_item_ids";
-    const ids = Array.isArray(entry[field]) ? entry[field] : [];
-    const addForm = document.createElement("form");
-    addForm.className = "subscription-add-form";
-    addForm.id = "subscription-add-form";
-    const idInput = document.createElement("input");
-    idInput.name = "steam_id";
-    idInput.required = true;
-    idInput.maxLength = 2048;
-    idInput.placeholder = kind === "games" ? "粘贴 AppID 或 Steam 商店链接" : "粘贴项目 ID 或 Steam 社区链接";
-    idInput.setAttribute("aria-label", kind === "games" ? "要添加的游戏 AppID 或链接" : "要添加的创意工坊 ID 或链接");
-    idInput.disabled = !canWrite;
-    const addButton = document.createElement("button");
-    addButton.type = "submit";
-    addButton.className = "primary";
-    addButton.textContent = "添加订阅";
-    addButton.disabled = !canWrite;
-    addForm.append(idInput, addButton);
-    addForm.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const value = idInput.value.trim();
-      if (!value) return;
-      const next = copySubscriptionEntries(subscriptionEntries());
-      next[entryIndex][field] = [...(next[entryIndex][field] || []), value];
-      const saved = await writeSubscriptionEntries(next, kind === "games" ? "游戏已加入此会话。" : "创意工坊项目已加入此会话。");
-      if (saved) state.subscriptionTab = kind;
+    // 1. Header with inline label editor & actions
+    const labelInput = el("input", {
+      type: "text",
+      class: "label-input",
+      value: session.label,
+      maxlength: "80",
+      placeholder: "点击输入备注名称…",
+      disabled: !canWrite,
+      onBlur: () => {
+        const nextVal = labelInput.value.trim();
+        if (nextVal !== session.label) updateSessionField(idx, { label: nextVal }, "会话备注已更新");
+      },
+      onKeydown: (ev) => {
+        if (ev.key === "Enter") labelInput.blur();
+      },
     });
 
-    const list = document.createElement("div");
-    list.className = "subscription-entry-list";
-    if (!ids.length) {
-      const empty = document.createElement("p");
-      empty.className = "subscription-list-empty";
-      empty.textContent = kind === "games" ? "这个会话还没有订阅游戏。" : "这个会话还没有订阅创意工坊项目。";
-      list.append(empty);
-    } else {
-      ids.forEach((rawId) => {
-        const id = String(rawId);
-        const row = document.createElement("div");
-        row.className = "subscription-entry-row";
-        const mark = document.createElement("span");
-        mark.className = `entry-mark ${kind === "workshop" ? "workshop" : "game"}`;
-        mark.textContent = kind === "games" ? "S" : "W";
-        const info = document.createElement("div");
-        info.className = "subscription-entry-info";
-        const title = document.createElement("strong");
-        title.textContent = kind === "games" ? (state.gameNames[id] || `Steam 游戏 ${id}`) : `创意工坊项目 ${id}`;
-        const meta = document.createElement("span");
-        meta.textContent = kind === "games" ? `AppID ${id}` : `项目 ID ${id}`;
-        const link = document.createElement("a");
-        link.href = kind === "games"
-          ? `https://store.steampowered.com/app/${encodeURIComponent(id)}/`
-          : `https://steamcommunity.com/sharedfiles/filedetails/?id=${encodeURIComponent(id)}`;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.textContent = "查看 Steam ↗";
-        info.append(title, meta, link);
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.className = "danger-text-button";
-        remove.textContent = "移除";
-        remove.disabled = !canWrite;
-        remove.addEventListener("click", () => {
-          const next = copySubscriptionEntries(subscriptionEntries());
-          next[entryIndex][field] = next[entryIndex][field].filter((item) => String(item) !== id);
-          writeSubscriptionEntries(next, kind === "games" ? "游戏订阅已移除。" : "创意工坊订阅已移除。");
-        });
-        row.append(mark, info, remove);
-        list.append(row);
-      });
-    }
-    section.append(sectionHeader, addForm, list);
-    content.append(section);
-    card.append(header, content);
-    host.append(card);
-  }
+    const header = el(
+      "div",
+      { class: "detail-header" },
+      el(
+        "div",
+        { class: "detail-identity" },
+        el("div", { class: "label-edit-row" }, labelInput),
+        el(
+          "div",
+          { class: "detail-meta-tags" },
+          el("span", {
+            class: `tag ${session.conversation_type === "group" ? "group" : "private"}`,
+            text: session.conversation_label,
+          }),
+          el("span", { class: "tag", text: session.platform }),
+          el("code", { text: session.target, title: "列表已自动隐藏群号与用户 ID" })
+        )
+      ),
+      el(
+        "div",
+        { class: "detail-actions" },
+        el(
+          "label",
+          { class: "switch-pill" },
+          el("span", { text: session.enabled ? "推送运行中" : "推送已暂停" }),
+          el(
+            "span",
+            { class: "switch" },
+            el("input", {
+              type: "checkbox",
+              checked: session.enabled,
+              disabled: !canWrite,
+              onChange: (ev) => toggleSessionEnabled(idx, ev.target.checked),
+            }),
+            el("span", { class: "switch-track" })
+          )
+        ),
+        allSessions.length > 1
+          ? el("button", {
+              class: "btn btn-secondary btn-sm",
+              type: "button",
+              disabled: !canWrite,
+              text: "复制配置",
+              onClick: () => openCloneSessionDialog(session, allSessions),
+            })
+          : null,
+        el("button", {
+          class: "btn btn-danger btn-sm",
+          type: "button",
+          disabled: state.subSaving,
+          text: "删除会话",
+          onClick: () => deleteSession(idx, session.displayName),
+        })
+      )
+    );
 
-  function renderSubscriptionManager(data) {
-    if (!data) return;
-    const sessions = (data.sessions || []).map((summary, fallbackIndex) => {
-      const entryIndex = Number.isInteger(summary.entry_index) ? summary.entry_index : fallbackIndex;
-      return { ...summary, entry_index: entryIndex, entry: subscriptionEntries()[entryIndex] || {} };
+    // 2. Preferences Bar (Segmented controls)
+    const prefsBar = el(
+      "div",
+      { class: "prefs-bar" },
+      el(
+        "div",
+        { class: "pref-group" },
+        el("label", { text: "消息显示样式" }),
+        buildSegmented(
+          [
+            { value: "inherit", label: "继承全局" },
+            { value: "card", label: "图片卡片" },
+            { value: "text", label: "纯文字" },
+          ],
+          session.message_mode,
+          !canWrite,
+          (val) => updateSessionField(idx, { message_mode: val }, "消息样式已更新")
+        )
+      ),
+      el(
+        "div",
+        { class: "pref-group" },
+        el("label", { text: "限时免费游戏通知" }),
+        buildSegmented(
+          [
+            { value: "inherit", label: "继承全局" },
+            { value: "on", label: "开启" },
+            { value: "off", label: "关闭" },
+          ],
+          session.free_games_mode,
+          !canWrite,
+          (val) => updateSessionField(idx, { free_games_mode: val }, "限免通知设置已更新")
+        )
+      )
+    );
+
+    const freeWarn =
+      !state.dashboard?.free_games_enabled && session.free_games_mode === "on"
+        ? el(
+            "div",
+            { class: "inline-alert warn" },
+            el("span", { text: "全局「限时免费领取活动」总开关当前关闭，此会话暂不会收到限免推送。" }),
+            el("button", {
+              class: "btn btn-secondary btn-sm",
+              type: "button",
+              text: "去开启",
+              onClick: () => {
+                state.activeSettingsGroup = "free_games";
+                setPage("settings");
+              },
+            })
+          )
+        : null;
+
+    // 3. Games Section with smart quick-add + autocomplete + visual cover cards
+    const gameAddInput = el("input", {
+      type: "text",
+      placeholder: "输入游戏名搜索，或粘贴一个/多个 AppID 或 Steam 商店链接…",
+      disabled: !canWrite,
+      autocomplete: "off",
     });
-    const groupCount = sessions.filter(({ conversation_type }) => conversation_type === "group").length;
-    const pausedCount = sessions.filter(({ enabled }) => enabled === false).length;
-    const invalidCount = sessions.filter(({ valid }) => !valid).length;
-    const stats = [
-      ["订阅会话", sessions.length, "群聊和其他会话"],
-      ["群聊", groupCount, "默认优先显示"],
-      ["已暂停", pausedCount, "规则保留，可随时恢复"],
-      ["需检查", invalidCount, "配置格式异常"],
-    ];
-    byId("subscription-stats").replaceChildren(...stats.map(([label, value, hint]) => {
-      const item = document.createElement("div");
-      item.className = "subscription-stat";
-      const title = document.createElement("small");
-      title.textContent = label;
-      const number = document.createElement("strong");
-      number.textContent = String(value);
-      const detail = document.createElement("span");
-      detail.textContent = hint;
-      item.append(title, number, detail);
-      return item;
-    }));
+    const suggestBox = el("div", { class: "suggest-dropdown hidden" });
 
-    const filter = state.subscriptionFilters;
-    const platformSelect = byId("subscription-platform");
-    const platformNames = [...new Set(sessions.map(({ platform }) => platform || "unknown"))]
-      .sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }));
-    const previousPlatform = filter.platform;
-    platformSelect.replaceChildren(new Option("全部平台", "all"));
-    platformNames.forEach((platform) => platformSelect.add(new Option(platform === "unknown" ? "未知平台" : platform, platform)));
-    filter.platform = platformNames.includes(previousPlatform) ? previousPlatform : "all";
-    platformSelect.value = filter.platform;
-    byId("subscription-query").value = filter.query;
-    document.querySelectorAll("[data-conversation-filter]").forEach((button) => {
-      button.classList.toggle("active", button.dataset.conversationFilter === filter.type);
-      button.setAttribute("aria-pressed", String(button.dataset.conversationFilter === filter.type));
-    });
-    byId("subscription-status").value = filter.status;
-
-    const query = filter.query.trim().toLocaleLowerCase();
-    const filtered = sessions.filter((session) => {
-      const type = session.conversation_type || "other";
-      const status = !session.valid ? "invalid" : session.enabled ? "enabled" : "paused";
-      const searchable = [session.label, session.platform, session.conversation_label, session.target,
-        status === "enabled" ? "已启用 未暂停" : status === "paused" ? "已暂停" : "需检查 配置待检查"]
-        .join(" ").toLocaleLowerCase();
-      return (!query || searchable.includes(query))
-        && (filter.platform === "all" || (session.platform || "unknown") === filter.platform)
-        && (filter.type === "all" || type === filter.type)
-        && (filter.status === "all" || status === filter.status);
-    });
-    const typeOrder = { group: 0, private: 1, other: 2 };
-    filtered.sort((a, b) => (typeOrder[a.conversation_type] ?? 2) - (typeOrder[b.conversation_type] ?? 2)
-      || String(a.platform || "").localeCompare(String(b.platform || ""), "zh-CN", { numeric: true })
-      || String(a.label || a.target).localeCompare(String(b.label || b.target), "zh-CN"));
-    byId("subscription-result-count").textContent = `匹配 ${filtered.length} / ${sessions.length} 个会话`;
-    const select = byId("subscription-session-select");
-    select.replaceChildren();
-    filtered.forEach((session) => {
-      const status = !session.valid ? "需检查" : session.enabled ? "已启用" : "已暂停";
-      const title = session.label || `${session.conversation_label || "会话"} · ${session.target}`;
-      select.add(new Option(`${title}　·　${session.platform || "未知平台"}　·　${status}`, String(session.entry_index)));
-    });
-    const selected = filtered.some(({ entry_index }) => entry_index === state.selectedSessionIndex)
-      ? filtered.find(({ entry_index }) => entry_index === state.selectedSessionIndex)
-      : filtered[0];
-    state.selectedSessionIndex = selected ? selected.entry_index : null;
-    if (selected) select.value = String(selected.entry_index);
-    select.disabled = !filtered.length;
-    byId("subscription-session-hint").textContent = filtered.length ? "列表只展示脱敏后的会话标识。" : "没有符合筛选条件的会话。";
-
-    const scope = byId("subscription-scope");
-    scope.replaceChildren();
-    const scopeCopy = document.createElement("div");
-    scopeCopy.className = "subscription-scope-copy";
-    const scopeTitle = document.createElement("strong");
-    scopeTitle.textContent = data.uses_global ? "当前推送使用全局设置" : "当前推送按会话规则发送";
-    const scopeDescription = document.createElement("p");
-    scopeDescription.textContent = data.uses_global
-      ? "还没有单独的会话规则；添加目标后，可分别管理每个群聊的关注内容。"
-      : "配置了会话规则后，推送只发给列表中的目标；每个目标使用自己的订阅清单。";
-    scopeCopy.append(scopeTitle, scopeDescription);
-    const scopeButton = document.createElement("button");
-    scopeButton.type = "button";
-    scopeButton.className = "secondary";
-    scopeButton.textContent = "全局设置";
-    scopeButton.addEventListener("click", () => setPage("settings"));
-    scope.append(scopeCopy, scopeButton);
-    renderSelectedSession(selected || null);
-  }
-
-  function renderDashboard(data) {
-    state.dashboard = data;
-    const status = data.runtime?.status || "waiting";
-    const statusText = { waiting: "等待首次轮询", running: "轮询中", success: "运行中", failed: "最近轮询失败" }[status] || "状态未知";
-    byId("status-pill").textContent = data.enabled ? statusText : "插件已停用";
-    byId("status-pill").className = `status-pill ${data.enabled ? status : "off"}`;
-    byId("hero-caption").textContent = !data.enabled
-      ? "插件当前已停用；启用后即可恢复游戏动态监控。"
-      : status === "running"
-        ? "正在检查订阅源，稍后即可查看最新状态。"
-        : status === "failed"
-          ? "最近一次巡检遇到问题；请查看插件日志了解详情。"
-          : data.runtime?.last_finished
-            ? `最近巡检于 ${fmtDateTime(data.runtime.last_finished)} 完成，订阅动态持续跟进中。`
-            : "订阅概况、轮询状态与限时免费游戏，一览即知。";
-    byId("hero").classList.toggle("is-running", data.enabled && status === "running");
-    byId("hero").classList.toggle("is-failed", data.enabled && status === "failed");
-    byId("hero").classList.toggle("is-off", !data.enabled);
-    byId("hero-mode").textContent = !data.enabled
-      ? "监控已暂停"
-      : status === "running"
-        ? "正在检查订阅内容"
-        : status === "failed"
-          ? "最近检查遇到问题"
-          : "正在监控 Steam 动态";
-
-    const metrics = [
-      { title: "游戏订阅", value: data.global.game_count, detail: data.uses_global ? "全局推送使用" : "全局配置清单", code: "01", tone: "blue" },
-      { title: "工坊订阅", value: data.global.workshop_count, detail: data.global.workshop_enabled ? "监控已开启" : "监控已关闭", code: "02", tone: "violet" },
-      { title: "会话规则", value: data.session_count, detail: `${data.enabled_session_count} 个规则未暂停`, code: "03", tone: "green" },
-      { title: "免费活动", value: data.global.free_games_enabled ? "开启" : "关闭", detail: `网络模式 · ${data.global.proxy_mode || "system"}`, code: "04", tone: "orange" },
-    ];
-    byId("metric-grid").replaceChildren(...metrics.map(({ title, value, detail, code, tone }) => {
-      const card = document.createElement("article");
-      card.className = `metric-card metric-${tone}`;
-      const head = document.createElement("div");
-      head.className = "metric-head";
-      const label = document.createElement("span");
-      label.className = "metric-label";
-      label.textContent = title;
-      const number = document.createElement("span");
-      number.className = "metric-code";
-      number.textContent = code;
-      head.append(label, number);
-      const valueNode = document.createElement("strong");
-      valueNode.className = "metric-value";
-      valueNode.textContent = String(value);
-      const visual = document.createElement("div");
-      visual.className = "metric-visual";
-      visual.setAttribute("aria-hidden", "true");
-      [34, 52, 41, 68, 47, 76, 57, 88, 63, 100].forEach((height, index) => {
-        const bar = document.createElement("i");
-        bar.style.setProperty("--bar-height", `${height}%`);
-        bar.style.opacity = String(0.33 + index * 0.06);
-        visual.append(bar);
-      });
-      const hint = document.createElement("small");
-      hint.className = "metric-detail";
-      hint.textContent = detail;
-      card.append(head, valueNode, visual, hint);
-      return card;
-    }));
-
-    const sessions = data.sessions || [];
-    const groupCount = sessions.filter((session) => session.conversation_type === "group").length;
-    byId("overview-subscription-copy").textContent = data.uses_global
-      ? "目前没有独立会话规则，自动推送使用插件配置中的全局设置。"
-      : `已添加 ${sessions.length} 个会话规则，其中 ${groupCount} 个群聊；可按群聊、平台和状态快速筛选。`;
-    renderSubscriptionManager(data);
-
-    const calendar = data.calendar || [];
-    const recordedDays = calendar.filter((day) => day.status !== "unknown").length;
-    const freeCount = calendar.reduce((total, day) => total + (day.items?.length || 0), 0);
-    byId("calendar-notice").textContent = `${data.free_games_enabled ? "仅记录成功查询时观测到的活动" : "免费游戏采集已关闭，已有记录可能不完整"} · 已记录状态 ${recordedDays}/7 天 · 累计 ${freeCount} 项活动记录`;
-    byId("calendar").replaceChildren(...calendar.map((day) => {
-      const card = document.createElement("article");
-      card.className = `day-card ${day.status}`;
-      const dayMarker = document.createElement("span");
-      dayMarker.className = "day-marker";
-      dayMarker.setAttribute("aria-hidden", "true");
-      const date = document.createElement("strong");
-      date.textContent = fmtDate(day.date);
-      const iso = document.createElement("small");
-      iso.textContent = day.date;
-      const top = document.createElement("div");
-      top.className = "day-top";
-      top.append(dayMarker, date);
-      const count = document.createElement("span");
-      count.className = "day-count";
-      count.textContent = day.status === "failed" ? "失败" : day.status === "unknown" ? "待采集" : `${day.items?.length || 0} 项`;
-      card.append(top, iso, count);
-      if (day.status === "failed") {
-        const empty = document.createElement("p");
-        empty.textContent = "查询失败，无法确认";
-        card.append(empty);
-      } else if (day.status === "unknown") {
-        const empty = document.createElement("p");
-        empty.textContent = "暂无记录";
-        card.append(empty);
-      } else if (!day.items?.length) {
-        const empty = document.createElement("p");
-        empty.textContent = "当天未发现限时免费游戏";
-        card.append(empty);
-      } else {
-        day.items.slice(0, 3).forEach((item) => {
-          const entry = document.createElement("a");
-          entry.className = "game-entry";
-          entry.textContent = item.title || "未知游戏";
-          entry.href = item.url || "#";
-          if (item.url) {
-            entry.target = "_blank";
-            entry.rel = "noopener noreferrer";
-          }
-          card.append(entry);
-        });
-        if (day.items.length > 4) {
-          const more = document.createElement("small");
-          more.textContent = `还有 ${day.items.length - 4} 项`;
-          card.append(more);
-        }
-      }
-      return card;
-    }));
-
-    const runtime = data.runtime || {};
-    const pollingBadge = byId("polling-badge");
-    pollingBadge.className = `polling-badge polling-${data.enabled ? status : "off"}`;
-    pollingBadge.textContent = !data.enabled
-      ? "插件已停用"
-      : status === "running"
-        ? "巡检进行中"
-        : status === "failed"
-          ? "最近巡检异常"
-          : status === "success"
-            ? "自动巡检已运行"
-            : "等待首次巡检";
-    const values = [
-      ["最近开始", fmtDateTime(runtime.last_started), "开始", "started"],
-      ["最近结束", fmtDateTime(runtime.last_finished), "完成", "finished"],
-      ["下次计划", fmtDateTime(runtime.next_run), "下次检查", "next"],
-    ];
-    byId("runtime").replaceChildren(...values.map(([label, value, code, key]) => {
-      const item = document.createElement("div");
-      item.className = `runtime-item runtime-${key}`;
-      const marker = document.createElement("span");
-      marker.className = "runtime-marker";
-      marker.setAttribute("aria-hidden", "true");
-      const copy = document.createElement("div");
-      copy.className = "runtime-copy";
-      const title = document.createElement("small");
-      title.textContent = label;
-      const text = document.createElement("span");
-      text.textContent = value;
-      const reference = document.createElement("i");
-      reference.textContent = code;
-      copy.append(title, text, reference);
-      item.append(marker, copy);
-      return item;
-    }));
-    byId("polling-track").className = `polling-track track-${data.enabled ? status : "off"}`;
-    byId("polling-track").innerHTML = '<span class="track-line"></span><span class="track-node"></span><span class="track-node"></span><span class="track-node"></span>';
-  }
-
-  function inputElement(group, key, field, value, index = null) {
-    const wrap = document.createElement("label");
-    wrap.className = "field";
-    wrap.dataset.group = group;
-    wrap.dataset.key = key;
-    if (index !== null) wrap.dataset.index = String(index);
-    if (field.fieldKey) wrap.dataset.fieldKey = field.fieldKey;
-    const title = document.createElement("span");
-    title.textContent = field.description || key;
-    wrap.append(title);
-    let input;
-    if (field.type === "bool") {
-      input = document.createElement("input");
-      input.type = "checkbox";
-      input.checked = value === true;
-      input.dataset.type = "bool";
-      wrap.classList.add("toggle-field");
-    } else if (field.options) {
-      input = document.createElement("select");
-      field.options.forEach((option, optionIndex) => {
-        const choice = document.createElement("option");
-        choice.value = option;
-        const labels = field.labels || [];
-        choice.textContent = labels[optionIndex] || option;
-        input.append(choice);
-      });
-      input.value = value ?? field.default ?? "";
-    } else if (field.type === "list") {
-      input = document.createElement("textarea");
-      input.rows = 3;
-      input.value = Array.isArray(value) ? value.join("\n") : "";
-      input.dataset.type = "list";
-      input.placeholder = "每行一项";
-    } else if (field.type === "int" || field.type === "float" || field.type === "number") {
-      input = document.createElement("input");
-      input.type = "number";
-      input.value = value ?? field.default ?? 0;
-      input.step = field.type === "int" ? "1" : "any";
-      input.dataset.type = field.type;
-    } else if (field.type === "text" || (field.type === "string" && (key.includes("prompt") || key.includes("template")))) {
-      input = document.createElement("textarea");
-      input.rows = 5;
-      input.value = value ?? field.default ?? "";
-    } else {
-      input = document.createElement("input");
-      input.type = "text";
-      input.value = value ?? field.default ?? "";
-    }
-    if (field.type !== "bool") input.classList.add("control");
-    input.addEventListener("input", () => { state.dirty = true; });
-    input.addEventListener("change", () => { state.dirty = true; });
-    wrap.append(input);
-    if (field.hint) {
-      const hint = document.createElement("small");
-      hint.className = "field-hint";
-      hint.textContent = field.hint;
-      wrap.append(hint);
-    }
-    if (field.secret) {
-      input.value = "";
-      input.placeholder = field.configured ? "已配置；留空保持不变" : "未配置";
-      if (state.secretDraft.has(key)) input.placeholder = "已输入；再次输入可替换";
-      const clearWrap = document.createElement("span");
-      clearWrap.className = "clear-secret";
-      const clear = document.createElement("input");
-      clear.type = "checkbox";
-      clear.dataset.clearSecret = key;
-      clear.checked = state.clearSecrets.has(key);
-      const label = document.createElement("span");
-      label.textContent = "清除已保存的值";
-      clearWrap.append(clear, label);
-      wrap.append(clearWrap);
-    }
-    return wrap;
-  }
-
-  function updateDraft(payload, mutate) {
-    const draft = collectSettings();
-    Object.entries(draft.groups).forEach(([groupKey, values]) => {
-      payload.groups[groupKey].values = values;
-    });
-    state.clearSecrets = new Set(draft.clear_secrets);
-    const openGroups = new Set([...document.querySelectorAll(".settings-group[open]")].map((group) => group.dataset.groupKey));
-    mutate(payload.groups);
-    renderSettings(payload);
-    document.querySelectorAll(".settings-group").forEach((group) => {
-      group.open = openGroups.has(group.dataset.groupKey);
-    });
-    state.dirty = true;
-  }
-
-  function renderSettings(payload) {
-    state.settings = payload;
-    const host = byId("settings-groups");
-    host.replaceChildren();
-    Object.entries(payload.groups || {}).forEach(([groupKey, group]) => {
-      const section = document.createElement("details");
-      section.className = "settings-group";
-      section.dataset.groupKey = groupKey;
-      section.open = groupKey === "basic_settings";
-      const summary = document.createElement("summary");
-      summary.textContent = group.description;
-      section.append(summary);
-      if (group.hint) {
-        const hint = document.createElement("p");
-        hint.className = "muted";
-        hint.textContent = group.hint;
-        section.append(hint);
-      }
-      const fields = document.createElement("div");
-      fields.className = "field-grid";
-      const collapsedFields = document.createElement("div");
-      collapsedFields.className = "field-grid";
-      const collapsed = document.createElement("details");
-      collapsed.className = "advanced-fields";
-      const collapsedTitle = document.createElement("summary");
-      collapsedTitle.textContent = "更多选项";
-      collapsed.append(collapsedTitle, collapsedFields);
-      const values = group.values || {};
-      Object.entries(group.items || {}).forEach(([key, field]) => {
-        if (field.invisible) return;
-        if (field.type === "template_list") {
-          const list = document.createElement("div");
-          list.className = "session-editor";
-          list.dataset.group = groupKey;
-          list.dataset.key = key;
-          list.dataset.templateList = "true";
-          (values[key] || []).forEach((entry, index) => {
-            const card = document.createElement("div");
-            card.className = "session-edit-card";
-            card.dataset.sessionIndex = String(index);
-            const title = document.createElement("div");
-            title.className = "session-edit-heading";
-            title.textContent = `群聊/会话 ${index + 1}`;
-            card.append(title);
-            const template = field.templates?.session?.items || {};
-            Object.entries(template).forEach(([subKey, subField]) => {
-              if (!subField.invisible) card.append(inputElement(groupKey, key, { ...subField, fieldKey: subKey }, entry[subKey], index));
-            });
-            list.append(card);
-          });
-          const add = document.createElement("button");
-          add.type = "button";
-          add.className = "secondary add-session";
-          add.textContent = "添加群聊/会话";
-          add.addEventListener("click", () => {
-            updateDraft(payload, (groups) => {
-              groups[groupKey].values[key].push({ __template_key: "session", label: "", umo: "", enabled: true, steam_appids: [], workshop_item_ids: [], free_games_mode: "inherit", message_mode: "inherit", baseline_token: "" });
-            });
-          });
-          list.append(add);
-          (field.collapsed ? collapsedFields : fields).append(list);
-          return;
-        }
-        const fieldWithSecret = _SECRET_KEY_SET.has(key)
-          ? { ...field, secret: true, configured: Boolean(payload.secrets?.[key]) }
-          : field;
-        (field.collapsed ? collapsedFields : fields).append(inputElement(groupKey, key, fieldWithSecret, values[key]));
-      });
-      section.append(fields);
-      if (collapsedFields.childElementCount) section.append(collapsed);
-      host.append(section);
-    });
-    host.querySelectorAll(".session-edit-card").forEach((card) => {
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.className = "danger-button remove-session";
-      remove.textContent = "删除会话卡片";
-      remove.addEventListener("click", () => {
-        const cards = [...host.querySelectorAll(".session-edit-card")];
-        const index = cards.indexOf(card);
-        updateDraft(payload, (groups) => {
-          groups.subscription_settings.values.sessions.splice(index, 1);
-        });
-      });
-      card.append(remove);
-    });
-    state.dirty = false;
-  }
-
-  const _SECRET_KEY_SET = new Set(["steam_web_api_key", "proxy_url"]);
-
-  function collectSettings() {
-    const groups = {};
-    Object.entries(state.settings.groups).forEach(([group, data]) => {
-      groups[group] = structuredClone(data.values || {});
-    });
-    document.querySelectorAll("#settings-groups .field").forEach((field) => {
-      const { group, key, index } = field.dataset;
-      if (!group || !key) return;
-      const input = field.querySelector("input,textarea,select");
-      if (!input) return;
-      if (_SECRET_KEY_SET.has(key)) {
-        const isCleared = document.querySelector(`[data-clear-secret="${key}"]`)?.checked;
-        if (isCleared) {
-          state.secretDraft.delete(key);
-          groups[group][key] = "";
-        } else {
-          if (input.value) state.secretDraft.set(key, input.value);
-          groups[group][key] = state.secretDraft.get(key) || "";
-        }
+    const refreshSuggest = () => {
+      const term = gameAddInput.value.trim().toLowerCase();
+      if (!term || term.includes("http") || term.includes(" ") || term.includes(",")) {
+        suggestBox.classList.add("hidden");
         return;
       }
-      let value;
-      const type = input.dataset.type;
-      if (type === "bool") value = input.checked;
-      else if (type === "list") value = input.value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
-      else if (type === "int") value = Number.parseInt(input.value, 10);
-      else if (type === "float" || type === "number") value = Number(input.value);
-      else value = input.value;
-      if (index !== undefined) {
-        const listKey = key;
-        const entries = groups[group][listKey] || [];
-        const actualKey = field.dataset.fieldKey;
-        if (actualKey) entries[Number(index)][actualKey] = value;
-        groups[group][listKey] = entries;
-      } else {
-        groups[group][key] = value;
+      const matches = state.games
+        .filter(
+          (g) =>
+            !session.games.includes(g.appid) &&
+            (g.appid.includes(term) || String(g.name || "").toLowerCase().includes(term))
+        )
+        .slice(0, 6);
+      if (!matches.length) {
+        suggestBox.classList.add("hidden");
+        return;
       }
-    });
-    const clearSecrets = [...document.querySelectorAll("[data-clear-secret]:checked")].map((item) => item.dataset.clearSecret);
-    return {
-      groups,
-      clear_secrets: clearSecrets,
-      ...(state.settings?.revision ? { revision: state.settings.revision } : {}),
+      suggestBox.replaceChildren(
+        ...matches.map((g) =>
+          el(
+            "button",
+            {
+              type: "button",
+              class: "suggest-item",
+              onMouseDown: (ev) => {
+                ev.preventDefault();
+                gameAddInput.value = "";
+                suggestBox.classList.add("hidden");
+                addIdsToSession(idx, "steam_appids", [g.appid]);
+              },
+            },
+            el("strong", { text: g.name || `App ${g.appid}` }),
+            el("code", { text: g.appid })
+          )
+        )
+      );
+      suggestBox.classList.remove("hidden");
     };
+
+    gameAddInput.addEventListener("input", refreshSuggest);
+    gameAddInput.addEventListener("blur", () => window.setTimeout(() => suggestBox.classList.add("hidden"), 150));
+
+    const handleAddGames = async (ev) => {
+      ev.preventDefault();
+      const { ids, invalid } = parseBatchSteamInputs(gameAddInput.value, "game");
+      if (invalid.length && !ids.length) {
+        toast(`无法识别有效的 Steam AppID 或商店链接：${invalid[0]}`, "error");
+        return;
+      }
+      if (!ids.length) return;
+      gameAddInput.value = "";
+      suggestBox.classList.add("hidden");
+      const ok = await addIdsToSession(idx, "steam_appids", ids);
+      if (ok) {
+        if (invalid.length) toast(`已忽略 ${invalid.length} 项无效输入`, "info");
+        const unknown = ids.filter((id) => !state.gameNameMap[id]);
+        if (unknown.length) resolveAndRefreshNames(unknown);
+      }
+    };
+
+    const gamesGrid = session.games.length
+      ? el(
+          "div",
+          { class: "game-cards-grid" },
+          ...session.games.map((appid) => buildGameCard(idx, appid, canWrite))
+        )
+      : el(
+          "div",
+          { class: "inline-alert info" },
+          el("span", { text: "该会话暂未订阅任何 Steam 游戏。在上方粘贴 AppID 或商店链接即可添加。" })
+        );
+
+    const gamesSection = el(
+      "div",
+      { class: "resource-block" },
+      el(
+        "div",
+        { class: "resource-head" },
+        el("h3", {}, "订阅的 Steam 游戏", el("span", { class: "badge info", text: `${session.games.length} / 100` })),
+        session.games.length
+          ? el("button", {
+              class: "btn btn-ghost btn-sm",
+              type: "button",
+              disabled: !canWrite,
+              text: "清空游戏",
+              onClick: () => {
+                if (window.confirm(`确定清空「${session.displayName}」的所有游戏订阅？`)) {
+                  updateSessionField(idx, { steam_appids: [] }, "已清空该会话的游戏订阅");
+                }
+              },
+            })
+          : null
+      ),
+      el(
+        "form",
+        { class: "quick-add-wrap", onSubmit: handleAddGames },
+        el(
+          "div",
+          { class: "quick-add-bar" },
+          gameAddInput,
+          el("button", { class: "btn btn-primary", type: "submit", disabled: !canWrite, text: "添加游戏" })
+        ),
+        suggestBox
+      ),
+      gamesGrid
+    );
+
+    // 4. Workshop Section
+    const wsInput = el("input", {
+      type: "text",
+      placeholder: "粘贴一个或多个创意工坊条目 ID 或 Steam 社区详情链接…",
+      disabled: !canWrite,
+      autocomplete: "off",
+    });
+
+    const handleAddWorkshop = async (ev) => {
+      ev.preventDefault();
+      const { ids, invalid } = parseBatchSteamInputs(wsInput.value, "workshop");
+      if (invalid.length && !ids.length) {
+        toast(`无法识别有效的创意工坊 ID 或社区链接：${invalid[0]}`, "error");
+        return;
+      }
+      if (!ids.length) return;
+      wsInput.value = "";
+      const ok = await addIdsToSession(idx, "workshop_item_ids", ids);
+      if (ok && invalid.length) toast(`已忽略 ${invalid.length} 项无效输入`, "info");
+    };
+
+    const wsWarn = !state.dashboard?.global?.workshop_enabled
+      ? el(
+          "div",
+          { class: "inline-alert warn" },
+          el("span", { text: "全局「创意工坊订阅监控」总开关当前关闭，开启后才会自动轮询工坊更新。" }),
+          el("button", {
+            class: "btn btn-secondary btn-sm",
+            type: "button",
+            text: "去开启",
+            onClick: () => {
+              state.activeSettingsGroup = "workshop_updates";
+              setPage("settings");
+            },
+          })
+        )
+      : null;
+
+    const wsList = session.workshop.length
+      ? el(
+          "div",
+          { class: "workshop-list" },
+          ...session.workshop.map((itemId) =>
+            el(
+              "div",
+              { class: "workshop-chip" },
+              el("a", {
+                href: `https://steamcommunity.com/sharedfiles/filedetails/?id=${encodeURIComponent(itemId)}`,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                text: `#${itemId}`,
+                title: "在 Steam 创意工坊中查看",
+              }),
+              el("button", {
+                type: "button",
+                class: "mini-icon-btn danger",
+                disabled: !canWrite,
+                title: "移除此创意工坊条目",
+                "aria-label": `移除 ${itemId}`,
+                text: "×",
+                onClick: () => removeIdFromSession(idx, "workshop_item_ids", itemId),
+              })
+            )
+          )
+        )
+      : el("p", { class: "muted", text: "暂未订阅创意工坊条目。" });
+
+    const workshopSection = el(
+      "div",
+      { class: "resource-block" },
+      el(
+        "div",
+        { class: "resource-head" },
+        el("h3", {}, "订阅的创意工坊条目", el("span", { class: "badge", text: `${session.workshop.length} / 100` })),
+        session.workshop.length
+          ? el("button", {
+              class: "btn btn-ghost btn-sm",
+              type: "button",
+              disabled: !canWrite,
+              text: "清空工坊",
+              onClick: () => {
+                if (window.confirm(`确定清空「${session.displayName}」的所有创意工坊订阅？`)) {
+                  updateSessionField(idx, { workshop_item_ids: [] }, "已清空该会话的创意工坊订阅");
+                }
+              },
+            })
+          : null
+      ),
+      wsWarn,
+      el(
+        "form",
+        { class: "quick-add-bar", onSubmit: handleAddWorkshop },
+        wsInput,
+        el("button", { class: "btn btn-secondary", type: "submit", disabled: !canWrite, text: "添加工坊" })
+      ),
+      wsList
+    );
+
+    host.replaceChildren(header, prefsBar, freeWarn, gamesSection, workshopSection);
   }
 
-  async function loadDashboard() {
+  function buildGameCard(sessionIdx, appid, canWrite) {
+    const name = state.gameNameMap[appid] || `Steam App ${appid}`;
+    const thumb = el("div", { class: "game-thumb", text: appid });
+    hydrateCover(thumb, appid, name);
+
+    return el(
+      "div",
+      { class: "game-card" },
+      thumb,
+      el("div", { class: "game-info" }, el("strong", { text: name, title: name }), el("span", { text: `AppID ${appid}` })),
+      el(
+        "div",
+        { class: "game-card-actions" },
+        el(
+          "a",
+          {
+            class: "mini-icon-btn",
+            href: `https://store.steampowered.com/app/${encodeURIComponent(appid)}/`,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            title: "打开 Steam 商店页",
+          },
+          "↗"
+        ),
+        el("button", {
+          type: "button",
+          class: "mini-icon-btn danger",
+          disabled: !canWrite,
+          title: "移除此游戏",
+          "aria-label": `移除 ${name}`,
+          text: "×",
+          onClick: () => removeIdFromSession(sessionIdx, "steam_appids", appid),
+        })
+      )
+    );
+  }
+
+  function buildSegmented(options, current, disabled, onSelect) {
+    return el(
+      "div",
+      { class: "segmented" },
+      ...options.map((opt) =>
+        el("button", {
+          type: "button",
+          class: `seg-btn${opt.value === current ? " active" : ""}`,
+          disabled,
+          text: opt.label,
+          onClick: () => {
+            if (opt.value !== current) onSelect(opt.value);
+          },
+        })
+      )
+    );
+  }
+
+  async function toggleSessionEnabled(index, enabled) {
+    const entries = cloneEntries(rawSessionEntries());
+    if (!entries[index]) return;
+    const wasEnabled = entries[index].enabled !== false;
+    entries[index].enabled = Boolean(enabled);
+    if (enabled && !wasEnabled) {
+      entries[index].baseline_token = newBaselineToken();
+    }
+    await saveSubscriptionEntries(entries, enabled ? "已恢复该会话推送" : "已暂停该会话推送", index);
+  }
+
+  async function updateSessionField(index, patch, message) {
+    const entries = cloneEntries(rawSessionEntries());
+    if (!entries[index]) return;
+    Object.assign(entries[index], patch);
+    await saveSubscriptionEntries(entries, message, index);
+  }
+
+  async function addIdsToSession(index, field, newIds) {
+    const entries = cloneEntries(rawSessionEntries());
+    if (!entries[index]) return false;
+    const existing = Array.isArray(entries[index][field]) ? entries[index][field].map(String) : [];
+    const added = newIds.filter((id) => !existing.includes(id));
+    if (!added.length) {
+      toast("所填项目已在当前会话订阅列表中", "info");
+      return false;
+    }
+    entries[index][field] = [...existing, ...added];
+    const kindName = field === "steam_appids" ? "游戏" : "创意工坊条目";
+    return saveSubscriptionEntries(entries, `已添加 ${added.length} 个${kindName}`, index);
+  }
+
+  async function removeIdFromSession(index, field, targetId) {
+    const entries = cloneEntries(rawSessionEntries());
+    if (!entries[index]) return;
+    const existing = Array.isArray(entries[index][field]) ? entries[index][field].map(String) : [];
+    entries[index][field] = existing.filter((id) => id !== String(targetId));
+    await saveSubscriptionEntries(entries, "已移除订阅项", index);
+  }
+
+  async function deleteSession(index, displayName) {
+    if (!window.confirm(`确定删除会话「${displayName}」的独立订阅配置？`)) return;
+    const entries = cloneEntries(rawSessionEntries());
+    entries.splice(index, 1);
+    const nextIdx = entries.length ? Math.min(index, entries.length - 1) : null;
+    await saveSubscriptionEntries(entries, `已删除会话「${displayName}」`, nextIdx);
+  }
+
+  async function resolveAndRefreshNames(appids) {
     try {
-      renderDashboard(await get("/dashboard"));
-    } catch (error) {
-      notify(`主页加载失败：${error.message}`, "error");
-      byId("status-pill").textContent = "连接失败";
+      const res = await apiPost("/resolve-names", { appids });
+      const names = res?.data?.names || {};
+      let updated = false;
+      for (const [id, name] of Object.entries(names)) {
+        if (name) {
+          state.gameNameMap[id] = name;
+          updated = true;
+        }
+      }
+      if (updated && state.page === "subscriptions") renderSubscriptionsPage();
+    } catch (_) {
+      // non-fatal background enhancement
     }
   }
 
-  async function loadSettings() {
-    try {
-      state.clearSecrets = new Set();
-      state.secretDraft = new Map();
-      renderSettings(await get("/settings"));
-      if (state.dashboard) renderSubscriptionManager(state.dashboard);
-    } catch (error) {
-      notify(`配置加载失败（/settings）：${error.message}`, "error");
+  function openAddSessionDialog() {
+    const dialog = byId("dialog-add-session");
+    const form = byId("form-add-session");
+    form.reset();
+    const seed = byId("add-session-seed");
+    const sessions = sessionModels();
+    seed.replaceChildren(
+      el("option", { value: "empty", text: "空白清单（稍后手动添加）" }),
+      el("option", { value: "global", text: "复制当前全局游戏与工坊列表" }),
+      ...sessions.map((s) => el("option", { value: `clone:${s.index}`, text: `克隆自：${s.displayName}` }))
+    );
+    dialog.showModal();
+  }
+
+  function openCloneSessionDialog(source, allSessions) {
+    const dialog = byId("dialog-clone-session");
+    byId("clone-source-desc").textContent = `将「${source.displayName}」的订阅同步到另一个会话`;
+    const select = byId("clone-target-select");
+    const targets = allSessions.filter((s) => s.index !== source.index);
+    select.replaceChildren(...targets.map((s) => el("option", { value: String(s.index), text: s.displayName })));
+    dialog.dataset.sourceIndex = String(source.index);
+    dialog.showModal();
+  }
+
+  /* ==================== 3. LIBRARY PAGE ==================== */
+  function renderLibraryPage() {
+    const q = state.libraryQuery.trim().toLowerCase();
+    const filtered = state.games.filter((item) => {
+      if (!q) return true;
+      return (
+        String(item.appid).includes(q) ||
+        String(item.name || "").toLowerCase().includes(q) ||
+        Object.values(item.manual_names || {}).some((v) => String(v).toLowerCase().includes(q))
+      );
+    });
+
+    const coverCount = state.games.filter((g) => g.has_cover).length;
+    byId("library-stats").textContent = `共 ${state.games.length} 款游戏 · ${coverCount} 张已缓存封面`;
+
+    const grid = byId("library-grid");
+    if (!filtered.length) {
+      grid.replaceChildren(
+        el("div", { class: "empty-state", style: "grid-column: 1 / -1;" }, el("p", { class: "muted", text: "暂无匹配的游戏资料。" }))
+      );
       return;
     }
 
-    const results = await Promise.allSettled([loadGames(), loadCovers()]);
-    results.forEach((result, index) => {
-      if (result.status === "rejected") {
-        const endpointName = index === 0 ? "游戏名称（/games）" : "封面缓存（/covers）";
-        notify(`${endpointName}加载失败：${result.reason.message}`, "error");
-      }
-    });
+    grid.replaceChildren(
+      ...filtered.map((item) => {
+        const coverBox = el("div", { class: "lib-cover", text: item.has_cover ? "加载封面中…" : `AppID ${item.appid}` });
+        if (item.has_cover) hydrateCover(coverBox, item.appid, item.name);
+
+        const overrides = Object.entries(item.manual_names || {});
+        const overrideNodes = overrides.map(([lang, name]) =>
+          el(
+            "span",
+            { class: "override-pill" },
+            el("span", { text: `${lang}: ${name}` }),
+            el("button", {
+              type: "button",
+              title: "删除手工覆盖",
+              text: "×",
+              onClick: () => deleteManualGameName(item.appid, lang),
+            })
+          )
+        );
+
+        return el(
+          "article",
+          { class: "lib-card" },
+          coverBox,
+          el(
+            "div",
+            { class: "lib-body" },
+            el(
+              "div",
+              { class: "lib-title-row" },
+              el("strong", { text: item.name || `App ${item.appid}`, title: item.name }),
+              el("code", { text: item.appid })
+            ),
+            overrides.length ? el("div", { class: "lib-overrides" }, ...overrideNodes) : null,
+            el(
+              "div",
+              { class: "lib-actions" },
+              el("button", {
+                class: "btn btn-secondary btn-sm",
+                type: "button",
+                text: "编辑名称",
+                onClick: () => {
+                  const form = byId("library-name-form");
+                  form.elements.appid.value = item.appid;
+                  form.elements.language.value = state.gamesLanguage;
+                  form.elements.name.value = item.name || "";
+                  form.elements.name.focus();
+                  form.scrollIntoView({ behavior: "smooth", block: "center" });
+                },
+              }),
+              item.has_cover
+                ? el("button", {
+                    class: "btn btn-ghost btn-sm",
+                    type: "button",
+                    text: "清除封面",
+                    onClick: () => deleteCover(item.appid),
+                  })
+                : null
+            )
+          )
+        );
+      })
+    );
   }
 
-  async function saveSettings() {
+  async function deleteManualGameName(appid, language) {
     try {
-      await post("/settings", collectSettings());
-      notify("配置已保存。", "success");
-      state.dirty = false;
-      await Promise.all([loadDashboard(), loadSettings()]);
+      await apiPost("/games", { appid, language, delete: true });
+      const gamesRes = await apiGet("/games");
+      applyGamesResponse(gamesRes?.data);
+      renderLibraryPage();
+      toast(`已删除 ${appid} (${language}) 的手工名称覆盖`, "success");
     } catch (error) {
-      notify(`保存失败：${error.message}`, "error");
+      toast(error?.message || "删除失败", "error");
     }
   }
 
-  async function loadGames() {
-    const data = await get("/games");
-    state.gameNames = Object.fromEntries((data.items || []).map((game) => [String(game.appid), String(game.name || "")]));
-    if (state.dashboard) renderSubscriptionManager(state.dashboard);
-    const host = byId("games-list");
-    host.replaceChildren();
-    (data.items || []).forEach((game) => {
-      const row = document.createElement("article");
-      row.className = "game-row";
-      const title = document.createElement("div");
-      const name = document.createElement("strong");
-      name.textContent = game.name;
-      const id = document.createElement("small");
-      id.textContent = `AppID ${game.appid}`;
-      title.append(name, id);
-      const translations = document.createElement("div");
-      translations.className = "translations";
-      Object.entries(game.manual_names || {}).forEach(([language, value]) => {
-        const entry = document.createElement("span");
-        entry.className = "translation-chip";
-        entry.textContent = `${language}: ${value}`;
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.textContent = "×";
-        remove.title = "移除此语言的手工覆盖";
-        remove.addEventListener("click", async () => {
-          try {
-            await post("/games", { appid: game.appid, language, delete: true });
-            await loadGames();
-            notify("手工名称覆盖已删除。", "success");
-          } catch (error) { notify(error.message, "error"); }
-        });
-        entry.append(remove);
-        translations.append(entry);
-      });
-      row.append(title, translations);
-      host.append(row);
-    });
+  async function deleteCover(appid) {
+    try {
+      await apiPost(`/covers/${encodeURIComponent(appid)}/delete`, {});
+      state.coverCache.delete(appid);
+      const gamesRes = await apiGet("/games");
+      applyGamesResponse(gamesRes?.data);
+      renderLibraryPage();
+      toast(`已清除 ${appid} 的本地封面缓存`, "success");
+    } catch (error) {
+      toast(error?.message || "清除封面失败", "error");
+    }
   }
 
-  async function loadCovers() {
-    const data = await get("/covers");
-    const host = byId("covers-list");
-    coverObserver?.disconnect();
-    host.replaceChildren();
-    if (!data.items?.length) {
-      const empty = document.createElement("p");
-      empty.className = "muted empty";
-      empty.textContent = "尚无缓存封面。";
-      host.append(empty);
+  /* ==================== 4. SETTINGS PAGE ==================== */
+  function setDirty(flag) {
+    state.dirty = Boolean(flag);
+    byId("unsaved-bar").classList.toggle("hidden", !state.dirty);
+  }
+
+  function renderSettingsPage() {
+    if (!state.settings || !state.settingsDraft) return;
+    const groups = state.settings.groups || {};
+    const groupKeys = Object.keys(groups).filter((k) => k !== "subscription_settings");
+    if (!groupKeys.includes(state.activeSettingsGroup)) {
+      state.activeSettingsGroup = groupKeys[0] || "";
+    }
+
+    const tabsEl = byId("settings-tabs");
+    tabsEl.replaceChildren(
+      ...groupKeys.map((key) =>
+        el("button", {
+          type: "button",
+          class: `settings-tab-btn${key === state.activeSettingsGroup ? " active" : ""}`,
+          role: "tab",
+          "aria-selected": String(key === state.activeSettingsGroup),
+          text: groups[key]?.description || key,
+          onClick: () => {
+            state.activeSettingsGroup = key;
+            renderSettingsPage();
+          },
+        })
+      ),
+      el("button", {
+        type: "button",
+        class: "settings-tab-btn",
+        text: "↗ 分会话订阅管理",
+        onClick: () => setPage("subscriptions"),
+      })
+    );
+
+    const panel = byId("settings-panel");
+    const groupKey = state.activeSettingsGroup;
+    const group = groups[groupKey];
+    if (!group) {
+      panel.replaceChildren(el("p", { class: "muted", text: "暂无可配置项。" }));
       return;
     }
-    data.items.forEach((cover) => {
-      const card = document.createElement("article");
-      card.className = "cover-card";
-      const image = document.createElement("img");
-      image.loading = "lazy";
-      image.alt = `AppID ${cover.appid} 的缓存封面`;
-      image.dataset.appid = cover.appid;
-      image.src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 460 215'%3E%3Crect width='460' height='215' fill='%230c151d'/%3E%3Cpath d='M214 94h32v27h-32zM223 83h14v11h-14z' fill='%233b5d73'/%3E%3C/svg%3E";
-      image.addEventListener("error", () => {
-        image.classList.add("image-unavailable");
-        image.alt = `AppID ${cover.appid} 的封面暂时无法显示`;
-      }, { once: true });
-      const meta = document.createElement("div");
-      const id = document.createElement("strong");
-      id.textContent = `AppID ${cover.appid}`;
-      const size = document.createElement("small");
-      size.textContent = `${Math.ceil(cover.size / 1024)} KB`;
-      meta.append(id, size);
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.className = "danger-button";
-      remove.textContent = "删除";
-      remove.addEventListener("click", async () => {
-        if (!window.confirm(`删除 AppID ${cover.appid} 的封面缓存？`)) return;
-        try {
-          await post(`/covers/${encodeURIComponent(cover.appid)}/delete`, {});
-          await loadCovers();
-          notify("封面缓存已删除。", "success");
-        } catch (error) { notify(error.message, "error"); }
-      });
-      card.append(image, meta, remove);
-      host.append(card);
-      if (coverObserver) coverObserver.observe(image);
-      else loadCoverImage(image);
-    });
+
+    const draftValues = state.settingsDraft[groupKey]?.values || {};
+    const fields = [];
+    for (const [key, schema] of Object.entries(group.items || {})) {
+      if (!schema || schema.invisible) continue;
+      fields.push(buildSettingRow(groupKey, key, schema, draftValues[key]));
+    }
+
+    panel.replaceChildren(
+      el(
+        "div",
+        { class: "card-header" },
+        el(
+          "div",
+          {},
+          el("h2", { text: group.description || groupKey }),
+          group.hint ? el("p", { class: "muted", text: group.hint }) : null
+        )
+      ),
+      el("div", { class: "settings-fields" }, ...fields)
+    );
   }
 
-  async function loadCoverImage(image) {
-    if (image.dataset.loading === "true" || image.dataset.loaded === "true") return;
-    image.dataset.loading = "true";
+  function buildSettingRow(groupKey, key, schema, currentValue) {
+    const updateVal = (val) => {
+      state.settingsDraft[groupKey].values[key] = val;
+      setDirty(true);
+    };
+
+    let control;
+    if (SECRET_KEYS.has(key)) {
+      const hasSecret = Boolean(state.settings?.secrets?.[key]);
+      const isClearing = state.clearSecrets.has(key);
+      const input = el("input", {
+        type: "password",
+        value: state.secretDraft.get(key) || "",
+        placeholder: isClearing
+          ? "保存时将清除此凭据"
+          : hasSecret
+          ? "已保存凭据（留空保持不变，输入新值可覆盖）"
+          : "未设置，输入后保存",
+        autocomplete: "off",
+        onInput: (ev) => {
+          const v = ev.target.value;
+          state.secretDraft.set(key, v);
+          if (v) state.clearSecrets.delete(key);
+          setDirty(true);
+        },
+      });
+      const clearBtn = hasSecret
+        ? el("button", {
+            type: "button",
+            class: `btn btn-sm ${isClearing ? "btn-danger" : "btn-secondary"}`,
+            text: isClearing ? "将清除（点此撤销）" : "清除已存凭据",
+            onClick: () => {
+              if (state.clearSecrets.has(key)) {
+                state.clearSecrets.delete(key);
+              } else {
+                state.clearSecrets.add(key);
+                state.secretDraft.delete(key);
+              }
+              setDirty(true);
+              renderSettingsPage();
+            },
+          })
+        : null;
+      control = el("div", { class: "secret-control" }, el("div", { class: "secret-row" }, input, clearBtn));
+    } else if (schema.type === "bool") {
+      control = el(
+        "label",
+        { class: "switch-pill" },
+        el(
+          "span",
+          { class: "switch" },
+          el("input", {
+            type: "checkbox",
+            checked: Boolean(currentValue),
+            onChange: (ev) => updateVal(ev.target.checked),
+          }),
+          el("span", { class: "switch-track" })
+        ),
+        el("span", { text: currentValue ? "已开启" : "已关闭" })
+      );
+      const inputEl = control.querySelector("input");
+      const labelEl = control.lastChild;
+      inputEl.addEventListener("change", () => {
+        labelEl.textContent = inputEl.checked ? "已开启" : "已关闭";
+      });
+    } else if (schema.type === "int") {
+      control = el("input", {
+        type: "number",
+        step: "1",
+        value: currentValue ?? schema.default ?? 0,
+        onInput: (ev) => {
+          const n = Number.parseInt(ev.target.value, 10);
+          if (!Number.isNaN(n)) updateVal(n);
+        },
+      });
+    } else if (Array.isArray(schema.options) && schema.options.length) {
+      const labels = Array.isArray(schema.labels) ? schema.labels : [];
+      control = el(
+        "select",
+        {
+          onChange: (ev) => updateVal(ev.target.value),
+        },
+        ...schema.options.map((opt, i) =>
+          el("option", {
+            value: opt,
+            text: labels[i] ? `${labels[i]} (${opt})` : opt,
+            selected: opt === currentValue,
+          })
+        )
+      );
+    } else if (schema.type === "text") {
+      control = el("textarea", {
+        rows: "5",
+        onInput: (ev) => updateVal(ev.target.value),
+      });
+      control.value = String(currentValue ?? "");
+    } else if (schema.type === "list") {
+      const arr = Array.isArray(currentValue) ? currentValue : [];
+      control = el("textarea", {
+        rows: "3",
+        placeholder: "每行填写一项（也支持直接粘贴 Steam 链接）",
+        onInput: (ev) => {
+          const items = ev.target.value
+            .split(/\r?\n/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          updateVal(items);
+        },
+      });
+      control.value = arr.join("\n");
+    } else {
+      control = el("input", {
+        type: "text",
+        value: String(currentValue ?? ""),
+        onInput: (ev) => updateVal(ev.target.value),
+      });
+    }
+
+    return el(
+      "div",
+      { class: "setting-row" },
+      el(
+        "div",
+        { class: "setting-meta" },
+        el("strong", { text: schema.description || key }),
+        schema.hint ? el("p", { text: schema.hint }) : null
+      ),
+      el("div", {}, control)
+    );
+  }
+
+  async function saveAllSettings() {
+    if (state.savingSettings || !state.settingsDraft) return;
+    state.savingSettings = true;
+    byId("btn-save-settings").disabled = true;
     try {
-      const cover = await get(`/covers/${encodeURIComponent(image.dataset.appid)}`);
-      if (cover.content_type !== "image/jpeg" || typeof cover.base64 !== "string") {
-        throw new Error("封面响应格式无效");
+      const groupsPayload = {};
+      for (const [groupKey, groupObj] of Object.entries(state.settingsDraft)) {
+        if (groupKey === "subscription_settings") continue;
+        const values = { ...(groupObj?.values || {}) };
+        for (const secretKey of SECRET_KEYS) {
+          if (secretKey in values) {
+            values[secretKey] = state.secretDraft.get(secretKey) || "";
+          }
+        }
+        groupsPayload[groupKey] = values;
       }
-      image.src = `data:${cover.content_type};base64,${cover.base64}`;
-      image.dataset.loaded = "true";
+      await apiPost("/settings", {
+        revision: state.settings?.revision,
+        groups: groupsPayload,
+        clear_secrets: [...state.clearSecrets],
+      });
+      await loadAllData(true);
+      toast("插件配置已保存", "success");
     } catch (error) {
-      image.classList.add("image-unavailable");
-      image.alt = `AppID ${image.dataset.appid} 的封面加载失败`;
-      const hint = document.createElement("small");
-      hint.className = "cover-load-error";
-      hint.textContent = "图片加载失败，可刷新后重试";
-      image.closest(".cover-card")?.append(hint);
-      image.dataset.loadError = error.message;
+      if (/配置已被其他页面或指令修改/.test(error?.message || "")) {
+        await loadAllData(true);
+        toast("配置已被其他页面或指令更新，已重新载入最新配置。", "error");
+      } else {
+        toast(error?.message || "保存配置失败", "error");
+      }
     } finally {
-      image.dataset.loading = "false";
+      state.savingSettings = false;
+      byId("btn-save-settings").disabled = false;
     }
   }
 
-  const coverObserver = "IntersectionObserver" in window
-    ? new IntersectionObserver((entries, observer) => {
-      entries.forEach((entry) => {
-        if (!entry.isIntersecting) return;
-        observer.unobserve(entry.target);
-        loadCoverImage(entry.target);
-      });
-    }, { rootMargin: "160px" })
-    : null;
-
-  document.querySelectorAll(".nav-item").forEach((button) => button.addEventListener("click", () => setPage(button.dataset.page)));
-  document.querySelectorAll("[data-open-page]").forEach((button) => button.addEventListener("click", () => setPage(button.dataset.openPage)));
-  byId("sidebar-toggle").addEventListener("click", () => {
-    const collapsed = !document.body.classList.contains("sidebar-collapsed");
-    setSidebarCollapsed(collapsed);
-    try { window.localStorage.setItem("aliceSteamSidebarCollapsed", collapsed ? "1" : "0"); } catch (_) { /* Storage may be unavailable in embedded views. */ }
-  });
-  try { setSidebarCollapsed(window.localStorage.getItem("aliceSteamSidebarCollapsed") === "1"); } catch (_) { setSidebarCollapsed(false); }
-  byId("subscription-query").addEventListener("input", (event) => {
-    state.subscriptionFilters.query = event.currentTarget.value || "";
-    if (state.dashboard) renderSubscriptionManager(state.dashboard);
-  });
-  document.querySelectorAll("[data-conversation-filter]").forEach((button) => button.addEventListener("click", () => {
-    state.subscriptionFilters.type = button.dataset.conversationFilter;
-    if (state.dashboard) renderSubscriptionManager(state.dashboard);
-  }));
-  ["subscription-platform", "subscription-status"].forEach((id) => {
-    byId(id).addEventListener("change", (event) => {
-      const key = id.replace("subscription-", "");
-      state.subscriptionFilters[key] = event.currentTarget.value;
-      if (state.dashboard) renderSubscriptionManager(state.dashboard);
+  /* ==================== EVENT WIRING ==================== */
+  function wireEvents() {
+    // Sidebar navigation
+    document.querySelectorAll(".nav-item").forEach((btn) => {
+      btn.addEventListener("click", () => setPage(btn.dataset.page));
     });
-  });
-  byId("subscription-session-select").addEventListener("change", (event) => {
-    const index = Number(event.currentTarget.value);
-    state.selectedSessionIndex = Number.isInteger(index) ? index : null;
-    const summary = (state.dashboard?.sessions || []).find((item, fallbackIndex) =>
-      (Number.isInteger(item.entry_index) ? item.entry_index : fallbackIndex) === state.selectedSessionIndex);
-    if (summary) renderSelectedSession({ ...summary, entry_index: state.selectedSessionIndex, entry: subscriptionEntries()[state.selectedSessionIndex] || {} });
-  });
-  byId("add-session").addEventListener("click", () => byId("add-session-dialog").showModal());
-  byId("add-session-dialog").querySelectorAll("[data-close-dialog]").forEach((button) => button.addEventListener("click", () => byId("add-session-dialog").close()));
-  byId("add-session-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const formNode = event.currentTarget;
-    const form = new FormData(formNode);
-    const umo = String(form.get("umo") || "").trim();
-    if (!umo) return;
-    const next = copySubscriptionEntries(subscriptionEntries());
-    next.push({
-      __template_key: "session",
-      label: String(form.get("label") || "").trim(),
-      umo,
-      enabled: true,
-      steam_appids: [],
-      workshop_item_ids: [],
-      free_games_mode: "inherit",
-      message_mode: "inherit",
-      baseline_token: "",
+    document.querySelectorAll("[data-goto]").forEach((btn) => {
+      btn.addEventListener("click", () => setPage(btn.dataset.goto));
     });
-    state.subscriptionFilters = { query: "", platform: "all", type: "all", status: "all" };
-    const saved = await writeSubscriptionEntries(next, "会话已添加，可以直接管理订阅内容。", next.length - 1);
-    if (saved) {
-      formNode.reset();
-      byId("add-session-dialog").close();
-    }
-  });
-  byId("save-settings").addEventListener("click", saveSettings);
-  byId("reload-settings").addEventListener("click", () => {
-    if (state.dirty && !window.confirm("放弃未保存的更改并重新载入？")) return;
-    loadSettings();
-  });
-  byId("reload-covers").addEventListener("click", () => loadCovers().catch((error) => notify(error.message, "error")));
-  byId("game-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    try {
-      await post("/games", {
-        appid: form.get("appid"),
-        language: form.get("language"),
-        name: form.get("name"),
-      });
-      event.currentTarget.reset();
-      await loadGames();
-      notify("游戏名称已保存。", "success");
-    } catch (error) { notify(error.message, "error"); }
-  });
-  window.addEventListener("beforeunload", (event) => {
-    if (state.dirty) { event.preventDefault(); event.returnValue = ""; }
-  });
 
-  if (api?.ready) {
-    api.ready().then(() => Promise.all([loadDashboard(), loadSettings()]));
-  } else {
-    Promise.all([loadDashboard(), loadSettings()]);
+    // Sidebar collapse
+    byId("sidebar-toggle").addEventListener("click", () => {
+      const collapsed = document.body.classList.toggle("sidebar-collapsed");
+      byId("sidebar-toggle").setAttribute("aria-expanded", String(!collapsed));
+    });
+
+    // Refresh & trigger poll
+    byId("btn-refresh-all").addEventListener("click", async () => {
+      await loadAllData(false);
+      toast("数据已刷新", "info");
+    });
+    byId("btn-trigger-poll").addEventListener("click", async () => {
+      const btn = byId("btn-trigger-poll");
+      btn.disabled = true;
+      try {
+        const res = await apiPost("/poll/trigger", {});
+        toast(res?.data?.message || "已触发一次立即轮询", "success");
+        window.setTimeout(() => loadAllData(true), 1200);
+        window.setTimeout(() => loadAllData(true), 4500);
+      } catch (error) {
+        toast(error?.message || "触发轮询失败", "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // Subscriptions filters
+    byId("sub-search").addEventListener("input", (ev) => {
+      state.subFilter.query = ev.target.value;
+      renderSubscriptionsPage();
+    });
+    document.querySelectorAll("[data-sub-type]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.subFilter.type = btn.dataset.subType;
+        document.querySelectorAll("[data-sub-type]").forEach((b) => b.classList.toggle("active", b === btn));
+        renderSubscriptionsPage();
+      });
+    });
+    byId("sub-platform-filter").addEventListener("change", (ev) => {
+      state.subFilter.platform = ev.target.value;
+      renderSubscriptionsPage();
+    });
+    byId("sub-status-filter").addEventListener("change", (ev) => {
+      state.subFilter.status = ev.target.value;
+      renderSubscriptionsPage();
+    });
+    byId("btn-add-session").addEventListener("click", openAddSessionDialog);
+
+    // Modal close buttons
+    document.querySelectorAll("[data-close-modal]").forEach((btn) => {
+      btn.addEventListener("click", () => btn.closest("dialog")?.close());
+    });
+
+    // Add session submit
+    byId("form-add-session").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const form = ev.target;
+      const umo = String(form.elements.umo.value || "").trim();
+      const label = String(form.elements.label.value || "").trim();
+      const seedMode = String(form.elements.seed_mode.value || "empty");
+      if (umo.split(":").length < 3) {
+        toast("请填写 /sid 返回的完整 UMO（包含两处冒号）", "error");
+        return;
+      }
+      const entries = cloneEntries(rawSessionEntries());
+      let games = [];
+      let workshop = [];
+      let freeMode = "inherit";
+      let msgMode = "inherit";
+
+      if (seedMode === "global") {
+        games = [...(state.settings?.groups?.game_updates?.values?.steam_appids || [])];
+        workshop = [...(state.settings?.groups?.workshop_updates?.values?.workshop_item_ids || [])];
+      } else if (seedMode.startsWith("clone:")) {
+        const srcIdx = Number(seedMode.slice(6));
+        const src = entries[srcIdx];
+        if (src) {
+          games = [...(src.steam_appids || [])];
+          workshop = [...(src.workshop_item_ids || [])];
+          freeMode = src.free_games_mode || "inherit";
+          msgMode = src.message_mode || "inherit";
+        }
+      }
+
+      entries.push({
+        __template_key: "session",
+        label,
+        umo,
+        enabled: true,
+        steam_appids: games,
+        workshop_item_ids: workshop,
+        free_games_mode: freeMode,
+        message_mode: msgMode,
+        baseline_token: "",
+      });
+      const ok = await saveSubscriptionEntries(entries, `已添加会话「${label || umo.split(":")[0]}」`, entries.length - 1);
+      if (ok) byId("dialog-add-session").close();
+    });
+
+    // Clone session submit
+    byId("form-clone-session").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const dialog = byId("dialog-clone-session");
+      const form = ev.target;
+      const srcIdx = Number(dialog.dataset.sourceIndex);
+      const dstIdx = Number(form.elements.target_index.value);
+      const entries = cloneEntries(rawSessionEntries());
+      const src = entries[srcIdx];
+      const dst = entries[dstIdx];
+      if (!src || !dst) return;
+      if (form.elements.copy_games.checked) {
+        dst.steam_appids = [...new Set([...(dst.steam_appids || []), ...(src.steam_appids || [])])];
+      }
+      if (form.elements.copy_workshop.checked) {
+        dst.workshop_item_ids = [...new Set([...(dst.workshop_item_ids || []), ...(src.workshop_item_ids || [])])];
+      }
+      if (form.elements.copy_prefs.checked) {
+        dst.message_mode = src.message_mode || "inherit";
+        dst.free_games_mode = src.free_games_mode || "inherit";
+      }
+      const ok = await saveSubscriptionEntries(entries, "已复制订阅配置到目标会话", dstIdx);
+      if (ok) dialog.close();
+    });
+
+    // Library form & search
+    byId("library-search").addEventListener("input", (ev) => {
+      state.libraryQuery = ev.target.value;
+      renderLibraryPage();
+    });
+    byId("btn-reload-library").addEventListener("click", async () => {
+      try {
+        const res = await apiGet("/games");
+        applyGamesResponse(res?.data);
+        renderLibraryPage();
+        toast("游戏库已刷新", "info");
+      } catch (error) {
+        toast(error?.message || "刷新失败", "error");
+      }
+    });
+    byId("library-name-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const form = ev.target;
+      const appid = form.elements.appid.value.trim();
+      const language = form.elements.language.value.trim();
+      const name = form.elements.name.value.trim();
+      try {
+        await apiPost("/games", { appid, language, name });
+        const res = await apiGet("/games");
+        applyGamesResponse(res?.data);
+        renderLibraryPage();
+        form.elements.appid.value = "";
+        form.elements.name.value = "";
+        toast(`已保存 ${appid} 的自定义名称`, "success");
+      } catch (error) {
+        toast(error?.message || "保存游戏名称失败", "error");
+      }
+    });
+
+    // Settings save / discard
+    byId("btn-save-settings").addEventListener("click", saveAllSettings);
+    byId("btn-discard-settings").addEventListener("click", () => {
+      if (!state.settings) return;
+      applySettingsResponse(state.settings);
+      renderSettingsPage();
+      toast("已放弃未保存的更改", "info");
+    });
   }
+
+  /* ==================== BOOT ==================== */
+  wireEvents();
+  loadAllData(false);
 })();

@@ -4,156 +4,292 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark light" />
-    <title>爱丽丝的Steam监控</title>
+    <title>爱丽丝的 Steam 监控</title>
     <link rel="stylesheet" href="./style.css" />
     <script src="/api/plugin/page/bridge-sdk.js"></script>
     <script defer src="./app.js"></script>
   </head>
   <body>
-    <div class="shell">
-      <aside class="sidebar">
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="主导航">
         <div class="brand">
-          <img class="brand-mark" src="./logo.png" alt="" />
-          <div class="brand-copy"><strong>爱丽丝的Steam监控</strong><small>游戏动态与订阅</small></div>
-          <button id="sidebar-toggle" class="sidebar-toggle" type="button" aria-label="收起侧栏" aria-expanded="true" title="收起侧栏"><span class="sidebar-toggle-icon" aria-hidden="true">«</span></button>
-        </div>
-        <nav aria-label="页面导航">
-          <button class="nav-item active" data-page="home" aria-label="运行概览" title="运行概览"><span class="nav-icon" aria-hidden="true">⌂</span><span class="nav-label">运行概览</span></button>
-          <button class="nav-item" data-page="subscriptions" aria-label="订阅管理" title="订阅管理"><span class="nav-icon" aria-hidden="true">◈</span><span class="nav-label">订阅管理</span></button>
-          <button class="nav-item" data-page="settings" aria-label="插件配置" title="插件配置"><span class="nav-icon" aria-hidden="true">⚙</span><span class="nav-label">插件配置</span></button>
-        </nav>
-        <div class="sidebar-note">AstrBot 插件扩展页</div>
-      </aside>
-      <main class="main">
-        <header class="topbar">
-          <div>
-            <p class="eyebrow">ASTRBOT · 爱丽丝的Steam监控</p>
-            <h1 id="page-title">运行概览</h1>
+          <img class="brand-logo" src="./logo.png" alt="爱丽丝的 Steam 监控" />
+          <div class="brand-text">
+            <strong>爱丽丝 Steam 监控</strong>
+            <span>AstrBot 控制台</span>
           </div>
-          <div id="status-pill" class="status-pill">正在加载</div>
-        </header>
-        <div id="message" class="message" role="status" aria-live="polite"></div>
-        <section id="home-page" class="page-section">
-          <div id="hero" class="hero panel">
-            <div class="hero-copy">
-              <div class="hero-kicker"><span class="live-dot"></span><span id="hero-mode">正在监控 Steam 动态</span></div>
-              <p class="eyebrow">STEAM 游戏与创意工坊</p>
-              <h2>游戏动态，尽在掌握。</h2>
-              <p id="hero-caption" class="muted">订阅概况、轮询状态与限时免费游戏，一览即知。</p>
-              <div class="hero-highlights">
-                <span><i class="highlight-mark news-mark"></i>游戏公告</span>
-                <span><i class="highlight-mark workshop-mark"></i>创意工坊</span>
-                <span><i class="highlight-mark free-mark"></i>限时免费</span>
-              </div>
-            </div>
-            <div class="hero-art" aria-hidden="true">
-              <div class="art-orbit orbit-outer"></div>
-              <div class="art-orbit orbit-inner"></div>
-              <div class="art-core"><span>ALICE</span><strong>STEAM</strong></div>
-              <div class="art-signal signal-one"></div>
-              <div class="art-signal signal-two"></div>
-              <div class="art-signal signal-three"></div>
-              <div class="art-label art-label-top"><span>监控状态</span><strong>游戏动态</strong></div>
-              <div class="art-label art-label-bottom"><span>最近 7 天</span><strong>免费游戏记录</strong></div>
-            </div>
-            <button class="primary hero-action" data-open-page="subscriptions">
-              <span>管理订阅</span><span class="button-arrow" aria-hidden="true">→</span>
+          <button id="sidebar-toggle" class="icon-btn" type="button" aria-label="收起侧栏" aria-expanded="true" title="收起侧栏">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+        </div>
+
+        <nav class="nav-list">
+          <button class="nav-item active" type="button" data-page="overview" title="运行概览">
+            <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+            <span class="nav-label">运行概览</span>
+          </button>
+          <button class="nav-item" type="button" data-page="subscriptions" title="订阅管理">
+            <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span class="nav-label">订阅管理</span>
+            <span id="nav-session-badge" class="nav-badge">0</span>
+          </button>
+          <button class="nav-item" type="button" data-page="library" title="游戏库与封面">
+            <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 12h4"/><path d="M8 10v4"/><circle cx="15" cy="11" r="1"/><circle cx="17" cy="13" r="1"/></svg>
+            <span class="nav-label">游戏库与封面</span>
+          </button>
+          <button class="nav-item" type="button" data-page="settings" title="插件配置">
+            <svg class="nav-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span class="nav-label">插件配置</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="plugin-state-mini">
+            <span id="sidebar-live-dot" class="live-dot"></span>
+            <span id="sidebar-live-text" class="nav-label">连接中…</span>
+          </div>
+        </div>
+      </aside>
+
+      <div class="workspace">
+        <header class="topbar">
+          <div class="topbar-title">
+            <h1 id="page-title">运行概览</h1>
+            <p id="page-subtitle" class="muted">实时掌握 Steam 公告、创意工坊与分会话推送状态</p>
+          </div>
+          <div class="topbar-actions">
+            <span id="status-pill" class="status-pill">正在加载</span>
+            <button id="btn-trigger-poll" class="btn btn-secondary" type="button" title="立即执行一次轮询检查">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              <span>立即轮询</span>
+            </button>
+            <button id="btn-refresh-all" class="icon-btn" type="button" title="刷新数据" aria-label="刷新数据">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
             </button>
           </div>
-          <div id="metric-grid" class="metric-grid"></div>
-          <section class="panel overview-subscription panel-action-row">
-            <div><p class="eyebrow">订阅管理</p><h2>按群聊与私聊分别安排推送</h2><p id="overview-subscription-copy" class="muted">查看每个会话的游戏、工坊和消息设置。</p></div>
-            <button class="secondary" data-open-page="subscriptions">打开订阅管理 <span aria-hidden="true">→</span></button>
-          </section>
-          <section class="panel">
-            <div class="section-heading">
-              <div><p class="eyebrow">限时活动</p><h2>近 7 天免费游戏</h2></div>
-              <span id="calendar-range" class="section-counter">最近 7 天</span>
+        </header>
+
+        <main class="content">
+          <!-- ==================== 1. OVERVIEW PAGE ==================== -->
+          <section id="page-overview" class="page-view">
+            <div id="kpi-grid" class="kpi-grid"></div>
+
+            <div class="overview-split">
+              <section class="card">
+                <div class="card-header">
+                  <div>
+                    <h2>自动巡检状态</h2>
+                    <p class="muted">轮询调度、上次执行结果与下次计划时间</p>
+                  </div>
+                  <span id="poll-status-badge" class="badge">等待连接</span>
+                </div>
+                <div id="runtime-grid" class="runtime-grid"></div>
+                <div id="runtime-error" class="inline-alert danger hidden"></div>
+              </section>
+
+              <section class="card">
+                <div class="card-header">
+                  <div>
+                    <h2>活跃会话速览</h2>
+                    <p id="overview-mode-hint" class="muted">点击任意会话直接进入订阅管理</p>
+                  </div>
+                  <button class="btn btn-ghost btn-sm" type="button" data-goto="subscriptions">管理全部 →</button>
+                </div>
+                <div id="overview-sessions" class="overview-sessions"></div>
+              </section>
             </div>
-            <p id="calendar-notice" class="muted"></p>
-            <div id="calendar" class="calendar"></div>
-          </section>
-          <section class="panel">
-            <div class="section-heading">
-              <div><p class="eyebrow">运行状态</p><h2>自动巡检</h2></div>
-              <span id="polling-badge" class="polling-badge">等待连接</span>
-            </div>
-            <div id="polling-track" class="polling-track" aria-hidden="true"></div>
-            <div id="runtime" class="runtime-grid"></div>
-          </section>
-        </section>
-        <section id="subscriptions-page" class="page-section hidden">
-          <section class="panel subscriptions-intro">
-            <div class="subscriptions-intro-copy"><p class="eyebrow">订阅管理 · 会话分发</p><h2>每个群聊，都有自己的 Steam 关注清单。</h2><p class="muted">先看群聊，再看私聊；按平台实例分组，快速找到目标并核对推送内容。</p></div>
-            <div id="subscription-stats" class="subscription-stats" aria-live="polite"></div>
-          </section>
-          <section class="panel subscription-workspace">
-            <div class="subscription-toolbar-heading"><div><p class="eyebrow">选择订阅目标</p><h2>找到要管理的群聊或会话</h2></div><div class="subscription-toolbar-actions"><span id="subscription-result-count" class="section-counter"></span><button id="add-session" class="primary" type="button">＋ 添加会话</button></div></div>
-            <div class="subscription-toolbar" role="search" aria-label="筛选订阅会话">
-              <div class="conversation-filter-tabs" role="group" aria-label="按会话类型筛选">
-                <button type="button" class="conversation-filter" data-conversation-filter="group">群聊</button>
-                <button type="button" class="conversation-filter" data-conversation-filter="private">私聊</button>
-                <button type="button" class="conversation-filter" data-conversation-filter="other">其他</button>
-                <button type="button" class="conversation-filter active" data-conversation-filter="all">全部</button>
+
+            <section class="card">
+              <div class="card-header">
+                <div>
+                  <h2>近 7 天限时免费游戏</h2>
+                  <p id="calendar-subtitle" class="muted">数据来源于 GamerPower，本地记录最近 7 天 Steam 限免动态</p>
+                </div>
+                <span id="calendar-badge" class="badge">最近 7 天</span>
               </div>
-              <label class="subscription-query">搜索备注或平台<input id="subscription-query" type="search" placeholder="例如：开黑群、qq-a" autocomplete="off" /></label>
-              <label>平台<select id="subscription-platform"><option value="all">全部平台</option></select></label>
-              <label>状态<select id="subscription-status"><option value="all">全部状态</option><option value="enabled">已启用</option><option value="paused">已暂停</option><option value="invalid">需检查</option></select></label>
-            </div>
-            <div class="subscription-session-row"><label for="subscription-session-select">当前会话</label><select id="subscription-session-select" aria-label="选择要管理的会话"></select><span id="subscription-session-hint" class="muted"></span></div>
-            <div id="subscription-scope" class="subscription-scope"></div>
-            <div id="selected-session" class="selected-session-area" aria-live="polite"></div>
+              <div id="calendar-grid" class="calendar-grid"></div>
+            </section>
           </section>
-          <dialog id="add-session-dialog" class="subscription-dialog">
-            <form id="add-session-form" method="dialog">
-              <div class="dialog-heading"><div><p class="eyebrow">新订阅目标</p><h2>添加群聊或私聊</h2></div><button class="icon-button" type="button" data-close-dialog aria-label="关闭">×</button></div>
-              <label>备注名称<input name="label" maxlength="80" placeholder="例如：周末开黑群" /></label>
-              <label>会话标识（UMO）<input name="umo" required maxlength="500" placeholder="粘贴 /sid 返回的完整标识" /></label>
-              <p class="muted">在目标群聊或私聊发送 <code>/sid</code> 获取完整标识。只在添加时需要；列表中会隐藏群号和用户 ID。</p>
-              <div class="button-row"><button class="secondary" type="button" data-close-dialog>取消</button><button class="primary" type="submit">添加会话</button></div>
-            </form>
-          </dialog>
-        </section>
-        <section id="settings-page" class="page-section hidden">
-          <div class="panel settings-intro">
-            <div class="settings-brand">
-              <img class="settings-brand-logo" src="./logo.png" alt="爱丽丝的Steam监控标志" />
-              <div>
-                <p class="eyebrow">插件设置</p>
-                <h2>配置与游戏资料</h2>
-                <p class="muted">修改设置后保存；秘密字段不会从服务器回传。</p>
+
+          <!-- ==================== 2. SUBSCRIPTIONS PAGE ==================== -->
+          <section id="page-subscriptions" class="page-view hidden">
+            <div class="sub-layout">
+              <!-- Left Master Pane -->
+              <aside class="sub-master card">
+                <div class="sub-master-head">
+                  <div>
+                    <h2>会话列表</h2>
+                    <span id="sub-count-label" class="muted">共 0 个会话</span>
+                  </div>
+                  <button id="btn-add-session" class="btn btn-primary btn-sm" type="button">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    <span>添加会话</span>
+                  </button>
+                </div>
+
+                <div class="sub-filters">
+                  <div class="search-box">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    <input id="sub-search" type="search" placeholder="搜索备注、平台或 AppID…" autocomplete="off" />
+                  </div>
+                  <div class="segmented segmented-sm" role="tablist" aria-label="会话类型筛选">
+                    <button type="button" class="seg-btn active" data-sub-type="all">全部</button>
+                    <button type="button" class="seg-btn" data-sub-type="group">群聊</button>
+                    <button type="button" class="seg-btn" data-sub-type="private">私聊</button>
+                  </div>
+                  <div class="sub-filter-row">
+                    <select id="sub-platform-filter" aria-label="按平台筛选">
+                      <option value="all">全部平台</option>
+                    </select>
+                    <select id="sub-status-filter" aria-label="按状态筛选">
+                      <option value="all">全部状态</option>
+                      <option value="enabled">运行中</option>
+                      <option value="paused">已暂停</option>
+                      <option value="invalid">异常</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div id="sub-global-banner" class="inline-alert info hidden"></div>
+                <div id="sub-session-list" class="sub-session-list" role="listbox" aria-label="订阅会话列表"></div>
+              </aside>
+
+              <!-- Right Detail Workspace -->
+              <section id="sub-detail" class="sub-detail card" aria-live="polite"></section>
+            </div>
+          </section>
+
+          <!-- ==================== 3. LIBRARY PAGE ==================== -->
+          <section id="page-library" class="page-view hidden">
+            <section class="card">
+              <div class="card-header">
+                <div>
+                  <h2>添加或覆盖游戏名称</h2>
+                  <p class="muted">手工名称优先于 Steam 自动获取名称，删除覆盖后恢复自动识别</p>
+                </div>
+              </div>
+              <form id="library-name-form" class="inline-form">
+                <label class="field">
+                  <span>AppID</span>
+                  <input name="appid" inputmode="numeric" pattern="[0-9]+" required maxlength="12" placeholder="如 730" />
+                </label>
+                <label class="field">
+                  <span>语言代码</span>
+                  <input name="language" required maxlength="20" placeholder="schinese" />
+                </label>
+                <label class="field field-grow">
+                  <span>自定义名称 / 译名</span>
+                  <input name="name" required maxlength="120" placeholder="例如：反恐精英 2" />
+                </label>
+                <button class="btn btn-primary" type="submit">保存名称</button>
+              </form>
+            </section>
+
+            <section class="card">
+              <div class="card-header">
+                <div>
+                  <h2>游戏资料与封面缓存</h2>
+                  <p id="library-stats" class="muted">已收录游戏与本地头图缓存</p>
+                </div>
+                <div class="header-tools">
+                  <div class="search-box search-box-sm">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    <input id="library-search" type="search" placeholder="筛选名称或 AppID…" autocomplete="off" />
+                  </div>
+                  <button id="btn-reload-library" class="btn btn-secondary btn-sm" type="button">刷新</button>
+                </div>
+              </div>
+              <div id="library-grid" class="library-grid"></div>
+            </section>
+          </section>
+
+          <!-- ==================== 4. SETTINGS PAGE ==================== -->
+          <section id="page-settings" class="page-view hidden">
+            <div class="settings-layout">
+              <aside id="settings-tabs" class="settings-tabs card" role="tablist" aria-label="配置分类"></aside>
+              <section class="settings-body">
+                <div id="settings-panel" class="card"></div>
+              </section>
+            </div>
+            <div id="unsaved-bar" class="unsaved-bar hidden" role="status">
+              <div class="unsaved-info">
+                <span class="unsaved-dot"></span>
+                <span>您有未保存的配置更改</span>
+              </div>
+              <div class="unsaved-actions">
+                <button id="btn-discard-settings" class="btn btn-ghost btn-sm" type="button">放弃更改</button>
+                <button id="btn-save-settings" class="btn btn-primary btn-sm" type="button">保存配置</button>
               </div>
             </div>
-            <div class="button-row">
-              <button id="reload-settings" class="secondary">重新载入</button>
-              <button id="save-settings" class="primary">保存更改</button>
-            </div>
-          </div>
-          <div id="settings-groups" class="settings-groups"></div>
-          <section class="panel">
-            <div class="section-heading">
-              <div><p class="eyebrow">游戏资料</p><h2>游戏名称与翻译</h2></div>
-            </div>
-            <p class="muted">手工名称覆盖自动获取结果；删除覆盖后会恢复自动获取/内置名称。</p>
-            <form id="game-form" class="game-form">
-              <label>AppID<input name="appid" inputmode="numeric" pattern="[0-9]+" required maxlength="12" /></label>
-              <label>语言代码<input name="language" required maxlength="20" placeholder="schinese" /></label>
-              <label class="game-name-field">名称/翻译<input name="name" required maxlength="120" /></label>
-              <button class="primary" type="submit">保存名称</button>
-            </form>
-            <div id="games-list" class="games-list"></div>
           </section>
-          <section class="panel">
-            <div class="section-heading">
-              <div><p class="eyebrow">本地缓存</p><h2>封面图片</h2></div>
-              <button id="reload-covers" class="secondary">刷新列表</button>
-            </div>
-            <p class="muted">这里只显示已缓存的游戏头图。删除缓存不会删除游戏名称或订阅。</p>
-            <div id="covers-list" class="covers-list"></div>
-          </section>
-        </section>
-        <footer>爱丽丝的Steam监控 · 本地插件数据</footer>
-      </main>
+        </main>
+      </div>
     </div>
+
+    <!-- Toast Stack -->
+    <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+    <!-- Add Session Dialog -->
+    <dialog id="dialog-add-session" class="modal">
+      <form id="form-add-session" method="dialog" class="modal-box">
+        <div class="modal-head">
+          <div>
+            <h3>添加订阅会话</h3>
+            <p class="muted">为指定群聊或私聊建立独立的 Steam 监控清单</p>
+          </div>
+          <button class="icon-btn" type="button" data-close-modal aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+          <label class="field">
+            <span>备注名称（推荐填写）</span>
+            <input name="label" maxlength="80" placeholder="例如：周末开黑群 / 个人私聊" />
+          </label>
+          <label class="field">
+            <span>会话标识（UMO）<em class="req">*</em></span>
+            <input name="umo" required maxlength="500" placeholder="粘贴目标会话发送 /sid 返回的完整 UMO" />
+            <small class="hint">格式如 <code>aiocqhttp:GroupMessage:123456</code>。保存后列表中会自动隐藏真实群号/用户 ID。</small>
+          </label>
+          <label class="field">
+            <span>初始订阅模板</span>
+            <select name="seed_mode" id="add-session-seed">
+              <option value="empty">空白清单（稍后手动添加）</option>
+              <option value="global">复制当前全局游戏与工坊列表</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" type="button" data-close-modal>取消</button>
+          <button class="btn btn-primary" type="submit">创建会话</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Clone Session Dialog -->
+    <dialog id="dialog-clone-session" class="modal">
+      <form id="form-clone-session" method="dialog" class="modal-box">
+        <div class="modal-head">
+          <div>
+            <h3>复制订阅配置</h3>
+            <p id="clone-source-desc" class="muted">将当前会话的订阅同步到另一个会话</p>
+          </div>
+          <button class="icon-btn" type="button" data-close-modal aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+          <label class="field">
+            <span>目标会话</span>
+            <select name="target_index" id="clone-target-select" required></select>
+          </label>
+          <div class="check-group">
+            <label class="check-item"><input type="checkbox" name="copy_games" checked /> <span>复制游戏列表（合并去重）</span></label>
+            <label class="check-item"><input type="checkbox" name="copy_workshop" checked /> <span>复制创意工坊列表（合并去重）</span></label>
+            <label class="check-item"><input type="checkbox" name="copy_prefs" checked /> <span>同步消息格式与免费游戏设置</span></label>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" type="button" data-close-modal>取消</button>
+          <button class="btn btn-primary" type="submit">应用复制</button>
+        </div>
+      </form>
+    </dialog>
   </body>
 </html>
