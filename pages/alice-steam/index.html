@@ -113,55 +113,75 @@
 
           <!-- ==================== 2. SUBSCRIPTIONS PAGE ==================== -->
           <section id="page-subscriptions" class="page-view hidden">
-            <div class="sub-layout">
-              <!-- Left Master Pane -->
-              <aside class="sub-master card">
-                <div class="sub-master-head">
-                  <div>
-                    <h2>会话列表</h2>
-                    <span id="sub-count-label" class="muted">共 0 个会话</span>
-                  </div>
-                  <div class="sub-master-actions">
-                    <button id="btn-refresh-all-meta" class="icon-btn" type="button" title="重新获取全部群名、游戏名与工坊标题" aria-label="刷新全部名称与封面">
-                      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-                    </button>
-                    <button id="btn-add-session" class="btn btn-primary btn-sm" type="button">
-                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                      <span>添加会话</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div class="sub-filters">
-                  <div class="search-box">
-                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                    <input id="sub-search" type="search" placeholder="搜索备注、平台或 AppID…" autocomplete="off" />
-                  </div>
-                  <div class="segmented segmented-sm" role="tablist" aria-label="会话类型筛选">
-                    <button type="button" class="seg-btn active" data-sub-type="all">全部</button>
-                    <button type="button" class="seg-btn" data-sub-type="group">群聊</button>
-                    <button type="button" class="seg-btn" data-sub-type="private">私聊</button>
-                  </div>
-                  <div class="sub-filter-row">
-                    <select id="sub-platform-filter" aria-label="按平台筛选">
-                      <option value="all">全部平台</option>
-                    </select>
-                    <select id="sub-status-filter" aria-label="按状态筛选">
-                      <option value="all">全部状态</option>
-                      <option value="enabled">运行中</option>
-                      <option value="paused">已暂停</option>
-                      <option value="invalid">异常</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div id="sub-global-banner" class="inline-alert info hidden"></div>
-                <div id="sub-session-list" class="sub-session-list" role="listbox" aria-label="订阅会话列表"></div>
-              </aside>
-
-              <!-- Right Detail Workspace -->
-              <section id="sub-detail" class="sub-detail card" aria-live="polite"></section>
+            <div class="sub-topbar card">
+              <div class="sub-topbar-left">
+                <button id="btn-open-session-drawer" class="session-switcher-btn" type="button" aria-haspopup="dialog" aria-expanded="false">
+                  <span id="switcher-avatar" class="session-avatar sm">S</span>
+                  <span class="switcher-copy">
+                    <strong id="switcher-name">选择会话</strong>
+                    <small id="switcher-meta">点击打开会话抽屉筛选或切换</small>
+                  </span>
+                  <span id="switcher-count-pill" class="badge info">0 个会话</span>
+                  <svg class="switcher-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+                <div id="sub-quick-pills" class="sub-quick-pills"></div>
+              </div>
+              <div class="sub-topbar-right">
+                <button id="btn-refresh-all-meta" class="btn btn-secondary btn-sm" type="button" title="重新获取全部群名、游戏名与工坊标题">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                  <span>刷新全部资料</span>
+                </button>
+                <button id="btn-add-session" class="btn btn-primary btn-sm" type="button">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                  <span>添加会话</span>
+                </button>
+              </div>
             </div>
+
+            <div id="sub-global-banner" class="inline-alert info hidden"></div>
+
+            <!-- Full-Width Detail Workspace -->
+            <section id="sub-detail" class="sub-detail card" aria-live="polite"></section>
+
+            <!-- Floating Session Drawer -->
+            <div id="session-drawer-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+            <aside id="session-drawer" class="session-drawer hidden" role="dialog" aria-modal="true" aria-label="选择与筛选会话">
+              <div class="drawer-head">
+                <div>
+                  <h2>会话列表与筛选</h2>
+                  <span id="sub-count-label" class="muted">共 0 个会话</span>
+                </div>
+                <div class="drawer-head-actions">
+                  <button id="btn-drawer-add-session" class="btn btn-primary btn-sm" type="button">＋ 添加</button>
+                  <button id="btn-close-session-drawer" class="icon-btn" type="button" aria-label="关闭抽屉">×</button>
+                </div>
+              </div>
+
+              <div class="sub-filters">
+                <div class="search-box">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <input id="sub-search" type="search" placeholder="搜索群名、备注、平台、游戏或工坊…" autocomplete="off" />
+                </div>
+                <div class="segmented segmented-sm" role="tablist" aria-label="会话类型筛选">
+                  <button type="button" class="seg-btn active" data-sub-type="all">全部</button>
+                  <button type="button" class="seg-btn" data-sub-type="group">群聊</button>
+                  <button type="button" class="seg-btn" data-sub-type="private">私聊</button>
+                </div>
+                <div class="sub-filter-row">
+                  <select id="sub-platform-filter" aria-label="按平台筛选">
+                    <option value="all">全部平台</option>
+                  </select>
+                  <select id="sub-status-filter" aria-label="按状态筛选">
+                    <option value="all">全部状态</option>
+                    <option value="enabled">运行中</option>
+                    <option value="paused">已暂停</option>
+                    <option value="invalid">异常</option>
+                  </select>
+                </div>
+              </div>
+
+              <div id="sub-session-list" class="sub-session-list" role="listbox" aria-label="订阅会话列表"></div>
+            </aside>
           </section>
 
           <!-- ==================== 3. LIBRARY PAGE ==================== -->

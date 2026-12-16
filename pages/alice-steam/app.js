@@ -41,6 +41,7 @@
     subFilter: { query: "", type: "all", platform: "all", status: "all" },
     selectedIndex: null,
     subSaving: false,
+    drawerOpen: false,
     // Library UI state
     libraryQuery: "",
     // Settings UI state
@@ -592,6 +593,73 @@
     }
   }
 
+  function setSessionDrawerOpen(open) {
+    state.drawerOpen = Boolean(open);
+    byId("session-drawer").classList.toggle("hidden", !state.drawerOpen);
+    byId("session-drawer-backdrop").classList.toggle("hidden", !state.drawerOpen);
+    byId("btn-open-session-drawer")?.setAttribute("aria-expanded", String(state.drawerOpen));
+    if (state.drawerOpen) {
+      window.setTimeout(() => byId("sub-search")?.focus(), 40);
+    }
+  }
+
+  function renderSessionTopbar(selected, allSessions) {
+    const avatar = byId("switcher-avatar");
+    const nameEl = byId("switcher-name");
+    const metaEl = byId("switcher-meta");
+    const countPill = byId("switcher-count-pill");
+    const quickPills = byId("sub-quick-pills");
+
+    const enabledCount = allSessions.filter((s) => s.enabled).length;
+    countPill.textContent = allSessions.length ? `${enabledCount}/${allSessions.length} 运行` : "0 会话";
+
+    if (selected) {
+      avatar.className = `session-avatar sm${selected.conversation_type === "private" ? " private" : ""}${!selected.enabled ? " paused" : ""}`;
+      avatar.textContent = firstChar(selected.displayName, selected.conversation_type === "group" ? "群" : "私");
+      nameEl.textContent = selected.displayName;
+      metaEl.textContent = `${selected.conversation_label} · ${selected.platform} · ${selected.games.length} 游戏 / ${selected.workshop.length} 工坊`;
+    } else {
+      avatar.className = "session-avatar sm";
+      avatar.textContent = "S";
+      nameEl.textContent = allSessions.length ? "选择会话" : "暂无独立会话";
+      metaEl.textContent = allSessions.length ? "点击打开会话抽屉筛选或切换" : "当前使用全局配置";
+    }
+
+    // Show up to 5 quick-switch pills right on the top bar when there are multiple sessions
+    if (allSessions.length > 1) {
+      const quickList = allSessions.slice(0, 5);
+      setChildren(
+        quickPills,
+        ...quickList.map((s) =>
+          el(
+            "button",
+            {
+              type: "button",
+              class: `quick-session-pill${selected && s.index === selected.index ? " active" : ""}`,
+              title: s.displayName,
+              onClick: () => {
+                state.selectedIndex = s.index;
+                renderSubscriptionsPage();
+              },
+            },
+            el("span", { class: `live-dot ${!s.valid ? "err" : s.enabled ? "ok" : ""}` }),
+            el("span", { text: s.displayName })
+          )
+        ),
+        allSessions.length > 5
+          ? el("button", {
+              type: "button",
+              class: "quick-session-pill",
+              text: `+${allSessions.length - 5} 更多…`,
+              onClick: () => setSessionDrawerOpen(true),
+            })
+          : null
+      );
+    } else {
+      quickPills.replaceChildren();
+    }
+  }
+
   function renderSubscriptionsPage() {
     const all = sessionModels();
     byId("sub-count-label").textContent = `共 ${all.length} 个会话`;
@@ -645,11 +713,16 @@
     });
 
     // Ensure valid selection
-    let selected = filtered.find((s) => s.index === state.selectedIndex) || null;
+    let selected = all.find((s) => s.index === state.selectedIndex) || null;
     if (!selected && filtered.length) {
       selected = filtered[0];
       state.selectedIndex = selected.index;
+    } else if (!selected && all.length) {
+      selected = all[0];
+      state.selectedIndex = selected.index;
     }
+
+    renderSessionTopbar(selected, all);
 
     // Render left master list
     const listEl = byId("sub-session-list");
@@ -696,6 +769,7 @@
               "aria-selected": String(Boolean(isActive)),
               onClick: () => {
                 state.selectedIndex = s.index;
+                setSessionDrawerOpen(false);
                 renderSubscriptionsPage();
               },
             },
@@ -779,6 +853,11 @@
         opts.appids.forEach((id) => state.coverCache.delete(String(id)));
       } else if (opts.force) {
         state.coverCache.clear();
+      }
+      if (res?.covers && typeof res.covers === "object") {
+        for (const [id, ok] of Object.entries(res.covers)) {
+          if (ok) state.coverCache.delete(String(id));
+        }
       }
       if (res?.games) {
         for (const [id, name] of Object.entries(res.games)) {
@@ -1868,6 +1947,16 @@
     byId("sub-status-filter").addEventListener("change", (ev) => {
       state.subFilter.status = ev.target.value;
       renderSubscriptionsPage();
+    });
+    byId("btn-open-session-drawer").addEventListener("click", () => setSessionDrawerOpen(!state.drawerOpen));
+    byId("btn-close-session-drawer").addEventListener("click", () => setSessionDrawerOpen(false));
+    byId("session-drawer-backdrop").addEventListener("click", () => setSessionDrawerOpen(false));
+    byId("btn-drawer-add-session").addEventListener("click", () => {
+      setSessionDrawerOpen(false);
+      openAddSessionDialog();
+    });
+    window.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && state.drawerOpen) setSessionDrawerOpen(false);
     });
     byId("btn-add-session").addEventListener("click", openAddSessionDialog);
     byId("btn-refresh-all-meta").addEventListener("click", () =>
