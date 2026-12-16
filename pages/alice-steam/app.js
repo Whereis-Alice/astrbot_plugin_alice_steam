@@ -35,6 +35,8 @@
     workshopMeta: Object.create(null),
     coverCache: new Map(), // appid -> dataURL | null
     coverLoading: new Set(),
+    wsCoverCache: new Map(), // itemId -> dataURL | null
+    wsCoverLoading: new Set(),
     autoHydratedSessions: new Set(),
     refreshingMeta: false,
     // Subscriptions UI state
@@ -217,6 +219,43 @@
     loadCoverDataUrl(appid).then((url) => {
       if (url && container.isConnected) {
         container.replaceChildren(el("img", { src: url, alt: fallbackText || appid, loading: "lazy" }));
+      }
+    });
+  }
+
+  async function loadWorkshopCoverDataUrl(itemId) {
+    if (state.wsCoverCache.has(itemId)) return state.wsCoverCache.get(itemId);
+    if (state.wsCoverLoading.has(itemId)) return null;
+    state.wsCoverLoading.add(itemId);
+    try {
+      const data = await apiGet(`/workshop-covers/${encodeURIComponent(itemId)}`);
+      if (data?.base64) {
+        const url = `data:${data.content_type || "image/jpeg"};base64,${data.base64}`;
+        state.wsCoverCache.set(itemId, url);
+        return url;
+      }
+      state.wsCoverCache.set(itemId, null);
+      return null;
+    } catch (_) {
+      state.wsCoverCache.set(itemId, null);
+      return null;
+    } finally {
+      state.wsCoverLoading.delete(itemId);
+    }
+  }
+
+  function hydrateWorkshopCover(container, itemId, fallbackText) {
+    if (!itemId) return;
+    if (state.wsCoverCache.has(itemId)) {
+      const cached = state.wsCoverCache.get(itemId);
+      if (cached) {
+        container.replaceChildren(el("img", { src: cached, alt: fallbackText || itemId, loading: "lazy" }));
+      }
+      return;
+    }
+    loadWorkshopCoverDataUrl(itemId).then((url) => {
+      if (url && container.isConnected) {
+        container.replaceChildren(el("img", { src: url, alt: fallbackText || itemId, loading: "lazy" }));
       }
     });
   }
@@ -818,7 +857,9 @@
     const key = `${session.index}:${session.games.join(",")}:${session.workshop.join(",")}:${session.groupName}`;
     if (state.autoHydratedSessions.has(key) || state.refreshingMeta) return;
     const missingGames = session.games.filter((id) => !state.gameNameMap[id] || state.gameNameMap[id].startsWith("AppID "));
-    const missingWs = session.workshop.filter((id) => !state.workshopMeta[id]?.title);
+    const missingWs = session.workshop.filter(
+      (id) => !state.workshopMeta[id]?.title || !state.workshopMeta[id]?.has_cover
+    );
     const missingGroup = session.conversation_type === "group" && !session.groupName;
     if (!missingGames.length && !missingWs.length && !missingGroup) return;
     state.autoHydratedSessions.add(key);
@@ -864,8 +905,16 @@
           if (name && !String(name).startsWith("AppID ")) state.gameNameMap[id] = name;
         }
       }
+      if (opts.force && Array.isArray(opts.workshop_ids)) {
+        opts.workshop_ids.forEach((id) => state.wsCoverCache.delete(String(id)));
+      } else if (opts.force) {
+        state.wsCoverCache.clear();
+      }
       if (res?.workshop) {
         Object.assign(state.workshopMeta, res.workshop);
+        for (const [wid, meta] of Object.entries(res.workshop)) {
+          if (meta?.has_cover) state.wsCoverCache.delete(String(wid));
+        }
       }
       await loadAllData(true);
       if (!opts.silent) toast(opts.successText || "名称与封面已更新", "success");
@@ -963,90 +1012,92 @@
         ),
         el(
           "div",
-          { class: "detail-actions" },
+          { class: "detail-right-col" },
           el(
-            "label",
-            { class: "switch-pill" },
-            el("span", { text: session.enabled ? "推送运行中" : "推送已暂停" }),
+            "div",
+            { class: "detail-actions" },
             el(
-              "span",
-              { class: "switch" },
-              el("input", {
-                type: "checkbox",
-                checked: session.enabled,
-                disabled: !canWrite,
-                onChange: (ev) => toggleSessionEnabled(idx, ev.target.checked),
-              }),
-              el("span", { class: "switch-track" })
-            )
+              "label",
+              { class: "switch-pill" },
+              el("span", { text: session.enabled ? "推送运行中" : "推送已暂停" }),
+              el(
+                "span",
+                { class: "switch" },
+                el("input", {
+                  type: "checkbox",
+                  checked: session.enabled,
+                  disabled: !canWrite,
+                  onChange: (ev) => toggleSessionEnabled(idx, ev.target.checked),
+                }),
+                el("span", { class: "switch-track" })
+              )
+            ),
+            el("button", {
+              class: "btn btn-secondary btn-sm",
+              type: "button",
+              disabled: state.refreshingMeta,
+              text: state.refreshingMeta ? "获取中…" : "↻ 刷新名称与封面",
+              onClick: () =>
+                refreshMetadata({
+                  session_index: idx,
+                  refresh_groups: true,
+                  refresh_covers: true,
+                  force: true,
+                  loadingText: "正在重新获取群名、游戏封面与工坊标题…",
+                  successText: "本会话的群名、游戏与工坊资料已刷新",
+                }),
+            }),
+            allSessions.length > 1
+              ? el("button", {
+                  class: "btn btn-secondary btn-sm",
+                  type: "button",
+                  disabled: !canWrite,
+                  text: "复制配置",
+                  onClick: () => openCloneSessionDialog(session, allSessions),
+                })
+              : null,
+            el("button", {
+              class: "btn btn-danger btn-sm",
+              type: "button",
+              disabled: state.subSaving,
+              text: "删除",
+              onClick: () => deleteSession(idx, session.displayName),
+            })
           ),
-          el("button", {
-            class: "btn btn-secondary btn-sm",
-            type: "button",
-            disabled: state.refreshingMeta,
-            text: state.refreshingMeta ? "获取中…" : "↻ 刷新名称与封面",
-            onClick: () =>
-              refreshMetadata({
-                session_index: idx,
-                refresh_groups: true,
-                refresh_covers: true,
-                force: true,
-                loadingText: "正在重新获取群名、游戏封面与工坊标题…",
-                successText: "本会话的群名、游戏与工坊资料已刷新",
-              }),
-          }),
-          allSessions.length > 1
-            ? el("button", {
-                class: "btn btn-secondary btn-sm",
-                type: "button",
-                disabled: !canWrite,
-                text: "复制配置",
-                onClick: () => openCloneSessionDialog(session, allSessions),
-              })
-            : null,
-          el("button", {
-            class: "btn btn-danger btn-sm",
-            type: "button",
-            disabled: state.subSaving,
-            text: "删除",
-            onClick: () => deleteSession(idx, session.displayName),
-          })
-        )
-      )
-    );
-
-    // 2. Preferences Bar (Segmented controls)
-    const prefsBar = el(
-      "div",
-      { class: "prefs-bar" },
-      el(
-        "div",
-        { class: "pref-group" },
-        el("label", { text: "消息显示样式" }),
-        buildSegmented(
-          [
-            { value: "inherit", label: "继承全局" },
-            { value: "card", label: "图片卡片" },
-            { value: "text", label: "纯文字" },
-          ],
-          session.message_mode,
-          !canWrite,
-          (val) => updateSessionField(idx, { message_mode: val }, "消息样式已更新")
-        )
-      ),
-      el(
-        "div",
-        { class: "pref-group" },
-        el("label", { text: "限时免费游戏通知" }),
-        buildSegmented(
-          [
-            { value: "inherit", label: "继承全局" },
-            { value: "on", label: "开启" },
-            { value: "off", label: "关闭" },
-          ],
-          session.free_games_mode,
-          !canWrite,
-          (val) => updateSessionField(idx, { free_games_mode: val }, "限免通知设置已更新")
+          el(
+            "div",
+            { class: "hero-prefs-inline" },
+            el(
+              "div",
+              { class: "hero-pref-item" },
+              el("span", { text: "消息样式" }),
+              buildSegmented(
+                [
+                  { value: "inherit", label: "继承" },
+                  { value: "card", label: "图片" },
+                  { value: "text", label: "文字" },
+                ],
+                session.message_mode,
+                !canWrite,
+                (val) => updateSessionField(idx, { message_mode: val }, "消息样式已更新")
+              )
+            ),
+            el(
+              "div",
+              { class: "hero-pref-item" },
+              el("span", { text: "限免通知" }),
+              buildSegmented(
+                [
+                  { value: "inherit", label: "继承" },
+                  { value: "on", label: "开启" },
+                  { value: "off", label: "关闭" },
+                ],
+                session.free_games_mode,
+                !canWrite,
+                (val) => updateSessionField(idx, { free_games_mode: val }, "限免通知设置已更新")
+              )
+            )
+          )
         )
       )
     );
@@ -1317,7 +1368,7 @@
       wsList
     );
 
-    const body = el("div", { class: "detail-body" }, prefsBar, freeWarn, gamesSection, workshopSection);
+    const body = el("div", { class: "detail-body" }, freeWarn, gamesSection, workshopSection);
     setChildren(host, hero, body);
   }
 
@@ -1390,10 +1441,13 @@
     const appName = appId ? state.gameNameMap[appId] || `AppID ${appId}` : "";
     const subText = appName ? `#${itemId} · ${appName}` : `PublishedFileID #${itemId}`;
 
+    const thumb = el("div", { class: "workshop-thumb", "aria-hidden": "true" }, "🛠");
+    hydrateWorkshopCover(thumb, itemId, title);
+
     return el(
       "article",
       { class: "workshop-card" },
-      el("div", { class: "workshop-icon", "aria-hidden": "true" }, "🛠"),
+      thumb,
       el("div", { class: "workshop-info" }, el("strong", { text: title, title }), el("small", { text: subText, title: subText })),
       el(
         "div",
@@ -1402,7 +1456,7 @@
           type: "button",
           class: "mini-icon-btn",
           disabled: state.refreshingMeta,
-          title: "重新获取创意工坊名称",
+          title: "重新获取创意工坊名称与封面",
           "aria-label": `刷新工坊 ${itemId}`,
           text: "↻",
           onClick: () =>
@@ -1410,8 +1464,8 @@
               workshop_ids: [itemId],
               refresh_covers: false,
               force: true,
-              loadingText: `正在获取工坊 #${itemId} 的标题…`,
-              successText: `已刷新工坊 #${itemId} 的标题`,
+              loadingText: `正在获取工坊 #${itemId} 的标题与封面…`,
+              successText: `已刷新工坊 #${itemId} 的标题与封面`,
             }),
         }),
         el(

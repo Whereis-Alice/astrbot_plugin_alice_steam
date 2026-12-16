@@ -2125,18 +2125,66 @@ class DataFetchMixin:
         except Exception:
             pass
 
-    def _remember_workshop_meta(self, item_id: str, title: str, consumer_app_id: str = "") -> None:
+    def _remember_workshop_meta(
+        self,
+        item_id: str,
+        title: str,
+        consumer_app_id: str = "",
+        preview_url: str = "",
+    ) -> None:
         clean_id = str(item_id or "").strip()
         clean_title = str(title or "").strip()[:180]
         if not clean_id or not clean_title:
             return
         cache = self._load_workshop_meta_cache()
+        existing = cache.get(clean_id) if isinstance(cache.get(clean_id), dict) else {}
+        clean_preview = str(preview_url or "").strip() or str(existing.get("preview_url") or "").strip()
         cache[clean_id] = {
             "title": clean_title,
-            "consumer_app_id": str(consumer_app_id or "").strip(),
+            "consumer_app_id": str(consumer_app_id or "").strip() or str(existing.get("consumer_app_id") or "").strip(),
+            "preview_url": clean_preview,
             "updated_at": int(time.time()),
         }
         self._save_workshop_meta_cache()
+
+    async def _download_workshop_cover(
+        self,
+        item_id: str,
+        preview_url: str,
+        force: bool = False,
+    ) -> bool:
+        clean_id = str(item_id or "").strip()
+        clean_url = str(preview_url or "").strip()
+        cover_dir = getattr(self, "_workshop_cover_dir", None)
+        if not clean_id.isdigit() or cover_dir is None:
+            return False
+        cover_path = cover_dir / f"{clean_id}.jpg"
+        if not force and cover_path.is_file() and cover_path.stat().st_size > 0:
+            return True
+        if not clean_url or not self._is_allowed_image_url(clean_url):
+            return cover_path.is_file()
+        try:
+            await self._ensure_http_client()
+            if self._client is None:
+                return cover_path.is_file()
+            target_url = self._rewrite_url(clean_url) if hasattr(self, "_rewrite_url") else clean_url
+            resp = await self._client.get(target_url, timeout=8, follow_redirects=True)
+            if resp.status_code != 200:
+                return cover_path.is_file()
+            raw = resp.content
+            if not raw or len(raw) > MAX_NEWS_IMAGE_BYTES:
+                return cover_path.is_file()
+            cover_dir.mkdir(parents=True, exist_ok=True)
+            tmp = cover_path.with_name(f".{clean_id}.{uuid.uuid4().hex}.tmp")
+            try:
+                with _pil_image().open(BytesIO(raw)) as img:
+                    img.convert("RGB").save(tmp, format="JPEG", quality=86)
+            except Exception:
+                tmp.write_bytes(raw)
+            os.replace(tmp, cover_path)
+            return True
+        except Exception:
+            return cover_path.is_file()
 
     async def _resolve_workshop_names(
         self,
@@ -2147,10 +2195,17 @@ class DataFetchMixin:
         if not clean_ids:
             return {}
         cache = self._load_workshop_meta_cache()
+        cover_dir = getattr(self, "_workshop_cover_dir", None)
         missing = [
             wid
             for wid in clean_ids
-            if force or not (isinstance(cache.get(wid), dict) and cache[wid].get("title"))
+            if force
+            or not (isinstance(cache.get(wid), dict) and cache[wid].get("title"))
+            or (
+                cover_dir is not None
+                and not (cover_dir / f"{wid}.jpg").is_file()
+                and not (isinstance(cache.get(wid), dict) and cache[wid].get("preview_url"))
+            )
         ]
         if missing:
             await self._ensure_http_client()
@@ -2163,8 +2218,9 @@ class DataFetchMixin:
                     wid = str(row.get("publishedfileid") or "").strip()
                     title = str(row.get("title") or "").strip()
                     app_id = str(row.get("consumer_app_id") or "").strip()
+                    preview_url = str(row.get("preview_url") or "").strip()
                     if wid and title:
-                        self._remember_workshop_meta(wid, title, app_id)
+                        self._remember_workshop_meta(wid, title, app_id, preview_url)
                         resolved_ids.add(wid)
             except Exception:
                 pass
@@ -2174,14 +2230,37 @@ class DataFetchMixin:
                     try:
                         item = await self._fetch_workshop_detail_by_url(wid)
                         if item and item.title and not item.title.startswith("创意工坊 #"):
-                            self._remember_workshop_meta(wid, item.title, str(item.appid or ""))
+                            self._remember_workshop_meta(
+                                wid,
+                                item.title,
+                                str(item.appid or ""),
+                                str(item.image_url or ""),
+                            )
                     except Exception:
                         pass
 
                 await asyncio.gather(*(_fetch_one(wid) for wid in still_missing[:12]), return_exceptions=True)
 
         cache = self._load_workshop_meta_cache()
-        return {wid: dict(cache[wid]) for wid in clean_ids if wid in cache}
+        if cover_dir is not None:
+            cover_tasks = []
+            for wid in clean_ids[:20]:
+                meta = cache.get(wid)
+                if not isinstance(meta, dict):
+                    continue
+                preview_url = str(meta.get("preview_url") or "").strip()
+                if preview_url and (force or not (cover_dir / f"{wid}.jpg").is_file()):
+                    cover_tasks.append(self._download_workshop_cover(wid, preview_url, force=force))
+            if cover_tasks:
+                await asyncio.gather(*cover_tasks, return_exceptions=True)
+
+        result: dict[str, dict[str, Any]] = {}
+        for wid in clean_ids:
+            if wid in cache:
+                entry = dict(cache[wid])
+                entry["has_cover"] = bool(cover_dir is not None and (cover_dir / f"{wid}.jpg").is_file())
+                result[wid] = entry
+        return result
 
     async def _refresh_game_metadata(
         self,

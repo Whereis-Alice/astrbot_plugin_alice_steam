@@ -75,6 +75,12 @@ class AliceSteamWebUI:
             "Delete an Alice Steam cached game cover",
         )
         self.plugin.context.register_web_api(
+            f"/{_PLUGIN_ID}/workshop-covers/<item_id>",
+            self.workshop_cover_image,
+            ["GET"],
+            "Alice Steam cached workshop cover",
+        )
+        self.plugin.context.register_web_api(
             f"/{_PLUGIN_ID}/poll/trigger",
             self.trigger_poll,
             ["POST"],
@@ -147,11 +153,13 @@ class AliceSteamWebUI:
         workshop_meta = {}
         if hasattr(self.plugin, "_load_workshop_meta_cache"):
             raw_ws_cache = self.plugin._load_workshop_meta_cache()
+            ws_cover_dir = getattr(self.plugin, "_workshop_cover_dir", None)
             for wid, meta in raw_ws_cache.items():
                 if isinstance(meta, dict) and meta.get("title"):
                     workshop_meta[str(wid)] = {
                         "title": str(meta.get("title") or "").strip(),
                         "consumer_app_id": str(meta.get("consumer_app_id") or "").strip(),
+                        "has_cover": bool(ws_cover_dir is not None and (ws_cover_dir / f"{wid}.jpg").is_file()),
                     }
         return json_response(
             {
@@ -753,6 +761,32 @@ class AliceSteamWebUI:
             return error_response("封面缓存读取失败", status_code=500)
         if len(image_data) > 6_000_000:
             return error_response("封面缓存文件过大", status_code=413)
+        return json_response(
+            {
+                "data": {
+                    "content_type": "image/jpeg",
+                    "base64": base64.b64encode(image_data).decode("ascii"),
+                }
+            }
+        )
+
+    async def workshop_cover_image(self, item_id: str):
+        if not _APPID_RE.fullmatch(str(item_id)):
+            return error_response("创意工坊 ID 必须是数字", status_code=400)
+        ws_dir = getattr(self.plugin, "_workshop_cover_dir", None)
+        if ws_dir is None:
+            return error_response("封面缓存不存在", status_code=404)
+        directory = ws_dir.resolve()
+        path = (directory / f"{item_id}.jpg").resolve()
+        if path.parent != directory or not path.is_file():
+            return error_response("封面缓存不存在", status_code=404)
+        try:
+            if path.stat().st_size > 6_000_000:
+                return error_response("封面缓存文件过大", status_code=413)
+            image_data = path.read_bytes()
+        except OSError as exc:
+            self.plugin._log_warn("webui", "workshop cover read failed", item_id=item_id, error=exc)
+            return error_response("封面缓存读取失败", status_code=500)
         return json_response(
             {
                 "data": {

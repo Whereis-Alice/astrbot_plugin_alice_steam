@@ -90,6 +90,8 @@ class AliceSteamMonitor(
         self._state_path = self._data_dir / "state.json"
         self._app_header_dir = self._data_dir / "app_headers"
         self._app_header_dir.mkdir(parents=True, exist_ok=True)
+        self._workshop_cover_dir = self._data_dir / "workshop_covers"
+        self._workshop_cover_dir.mkdir(parents=True, exist_ok=True)
         self._news_image_dir = self._data_dir / "news_images"
         self._news_image_dir.mkdir(parents=True, exist_ok=True)
         self._free_games_history_path = self._data_dir / "free_games_history.json"
