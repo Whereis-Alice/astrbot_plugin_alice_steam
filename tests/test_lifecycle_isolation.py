@@ -40,7 +40,9 @@ class LifecycleIsolationTest(unittest.IsolatedAsyncioTestCase):
         cancelled = self.plugin._cancel_legacy_poll_tasks()
 
         self.assertEqual(cancelled, 0)
-        self.assertFalse(task.cancelling())
+        self.assertFalse(task.cancelled())
+        if hasattr(task, "cancelling"):
+            self.assertFalse(task.cancelling())
         release.set()
         await asyncio.wait_for(task, timeout=1)
 
