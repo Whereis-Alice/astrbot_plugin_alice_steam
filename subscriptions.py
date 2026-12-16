@@ -155,6 +155,9 @@ class SubscriptionMixin:
             group = await asyncio.wait_for(event.get_group(group_id), timeout=5)
             if group is None or str(group.group_id) != group_id:
                 return False
+            group_name = str(getattr(group, "group_name", "") or "").strip()
+            if group_name and hasattr(self, "_remember_session_group_name"):
+                self._remember_session_group_name(target_umo, group_name)
             sender = str(event.get_sender_id())
             return sender == str(group.group_owner) or sender in {
                 str(member) for member in (group.group_admins or [])
@@ -266,6 +269,8 @@ class SubscriptionMixin:
                     feedback = ("已添加：" if added else "已删除：") + (
                         "、".join(changed) or "无变更"
                     )
+                    if added and changed:
+                        self._schedule_metadata_prefetch(field, changed)
                 elif args in (["暂停"], ["恢复"]):
                     was_enabled = entry.get("enabled", True)
                     entry["enabled"] = args[0] == "恢复"
@@ -315,3 +320,22 @@ class SubscriptionMixin:
                 return feedback
         except ValueError as exc:
             return "参数错误：" + str(exc)
+
+    def _schedule_metadata_prefetch(self, field: str, item_ids: list[str]) -> None:
+        if getattr(self, "_terminating", False) or not item_ids:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _run() -> None:
+            try:
+                if field == "steam_appids" and hasattr(self, "_refresh_game_metadata"):
+                    await self._refresh_game_metadata(item_ids, refresh_covers=True, force=False)
+                elif field == "workshop_item_ids" and hasattr(self, "_resolve_workshop_names"):
+                    await self._resolve_workshop_names(item_ids, force=False)
+            except Exception:
+                pass
+
+        loop.create_task(_run())

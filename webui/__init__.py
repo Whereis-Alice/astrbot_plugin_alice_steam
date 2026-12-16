@@ -86,6 +86,12 @@ class AliceSteamWebUI:
             ["POST"],
             "Resolve Steam game names for AppIDs",
         )
+        self.plugin.context.register_web_api(
+            f"/{_PLUGIN_ID}/metadata/refresh",
+            self.refresh_metadata,
+            ["POST"],
+            "Refresh group names, Steam game names/covers, and workshop titles",
+        )
 
     def _schema(self) -> dict[str, Any]:
         try:
@@ -129,6 +135,7 @@ class AliceSteamWebUI:
         return groups
 
     async def dashboard(self):
+        await self._warm_missing_group_names()
         sessions = self._session_summaries()
         global_appids = self.plugin._normalize_appids(
             self.plugin._cfg("steam_appids", [])
@@ -137,6 +144,15 @@ class AliceSteamWebUI:
             self.plugin._cfg("workshop_item_ids", [])
         )
         runtime = deepcopy(self.plugin._webui_poll_state)
+        workshop_meta = {}
+        if hasattr(self.plugin, "_load_workshop_meta_cache"):
+            raw_ws_cache = self.plugin._load_workshop_meta_cache()
+            for wid, meta in raw_ws_cache.items():
+                if isinstance(meta, dict) and meta.get("title"):
+                    workshop_meta[str(wid)] = {
+                        "title": str(meta.get("title") or "").strip(),
+                        "consumer_app_id": str(meta.get("consumer_app_id") or "").strip(),
+                    }
         return json_response(
             {
                 "data": {
@@ -159,9 +175,39 @@ class AliceSteamWebUI:
                     "runtime": runtime,
                     "calendar": self.plugin._get_free_games_calendar(),
                     "free_games_enabled": self.plugin._free_games_enabled(),
+                    "workshop_meta": workshop_meta,
                 }
             }
         )
+
+    async def _warm_missing_group_names(self) -> None:
+        if not hasattr(self.plugin, "_resolve_group_name"):
+            return
+        group = self.plugin.config.get("subscription_settings", {})
+        entries = group.get("sessions", []) if isinstance(group, dict) else []
+        if not isinstance(entries, list):
+            return
+        missing_umos: list[str] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            umo = str(entry.get("umo") or "").strip()
+            parts = umo.split(":", 2)
+            if len(parts) == 3 and parts[1] == "GroupMessage":
+                if not self.plugin._get_cached_group_name(umo) and umo not in missing_umos:
+                    missing_umos.append(umo)
+        if not missing_umos:
+            return
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(
+                    *(self.plugin._resolve_group_name(umo, force=False) for umo in missing_umos[:10]),
+                    return_exceptions=True,
+                ),
+                timeout=3.0,
+            )
+        except Exception:
+            pass
 
     def _session_summaries(self) -> list[dict[str, Any]]:
         group = self.plugin.config.get("subscription_settings", {})
@@ -190,10 +236,16 @@ class AliceSteamWebUI:
                 valid = True
             except ValueError:
                 valid = False
+            group_name = (
+                self.plugin._get_cached_group_name(umo)
+                if hasattr(self.plugin, "_get_cached_group_name")
+                else ""
+            )
             summaries.append(
                 {
                     "entry_index": entry_index,
                     "label": str(entry.get("label") or "").strip()[:80],
+                    "group_name": group_name,
                     "target": target,
                     "platform": parts[0] if len(parts) == 3 else "unknown",
                     "conversation_type": conversation_type,
@@ -572,7 +624,19 @@ class AliceSteamWebUI:
     async def games(self):
         manual_map = self._read_manual_appid_map()
         merged_map = self.plugin._load_appid_name_map()
-        appids = set(merged_map) | set(manual_map)
+        name_cache = self.plugin._load_name_cache() if hasattr(self.plugin, "_load_name_cache") else {}
+        cached_names: dict[str, dict[str, str]] = {}
+        if isinstance(name_cache, dict):
+            for cache_key, raw_val in name_cache.items():
+                if not isinstance(cache_key, str) or ":" not in cache_key:
+                    continue
+                cid, clang = cache_key.split(":", 1)
+                if not _APPID_RE.fullmatch(cid):
+                    continue
+                val = self.plugin._name_cache_value(raw_val) if hasattr(self.plugin, "_name_cache_value") else ""
+                if isinstance(raw_val, str) and val and not val.startswith("AppID "):
+                    cached_names.setdefault(cid, {})[clang.lower()] = val
+        appids = set(merged_map) | set(manual_map) | set(cached_names)
         for path in self.plugin._app_header_dir.glob("*.jpg"):
             if _APPID_RE.fullmatch(path.stem):
                 appids.add(path.stem)
@@ -583,11 +647,19 @@ class AliceSteamWebUI:
             if isinstance(manual_names, str):
                 manual_names = {"default": manual_names}
             mapped = merged_map.get(appid, {})
+            cached_entry = cached_names.get(appid, {})
+            resolved_name = (
+                self.plugin._pick_name_from_map(mapped, language)
+                or cached_entry.get(language)
+                or cached_entry.get("schinese")
+                or cached_entry.get("english")
+                or next(iter(cached_entry.values()), "")
+                or self.plugin._app_name_fallback(appid)
+            )
             items.append(
                 {
                     "appid": appid,
-                    "name": self.plugin._pick_name_from_map(mapped, language)
-                    or self.plugin._app_name_fallback(appid),
+                    "name": resolved_name,
                     "manual_names": manual_names if isinstance(manual_names, dict) else {},
                     "has_cover": (self.plugin._app_header_dir / f"{appid}.jpg").is_file(),
                 }
@@ -735,3 +807,112 @@ class AliceSteamWebUI:
             self.plugin._log_warn("webui", "resolve app names failed", error=exc)
             resolved = {appid: self.plugin._app_name_fallback(appid) for appid in appids}
         return json_response({"data": {"names": resolved}})
+
+    async def refresh_metadata(self):
+        body = await request.json(default={})
+        if not isinstance(body, dict):
+            return error_response("请求参数格式无效")
+
+        force = bool(body.get("force", False))
+        refresh_covers = bool(body.get("refresh_covers", True))
+        refresh_groups = bool(body.get("refresh_groups", False))
+        refresh_all = bool(body.get("refresh_all", False))
+        session_index = body.get("session_index")
+
+        group = self.plugin.config.get("subscription_settings", {})
+        entries = group.get("sessions", []) if isinstance(group, dict) else []
+        if not isinstance(entries, list):
+            entries = []
+
+        target_sessions: list[tuple[int, dict[str, Any]]] = []
+        if isinstance(session_index, int) and 0 <= session_index < len(entries):
+            if isinstance(entries[session_index], dict):
+                target_sessions.append((session_index, entries[session_index]))
+        elif refresh_all or (
+            refresh_groups
+            and not body.get("appids")
+            and not body.get("workshop_ids")
+        ):
+            for idx, entry in enumerate(entries):
+                if isinstance(entry, dict):
+                    target_sessions.append((idx, entry))
+
+        appids: list[str] = []
+        workshop_ids: list[str] = []
+
+        if isinstance(body.get("appids"), list):
+            for raw in body["appids"][:50]:
+                try:
+                    aid = self._normalize_steam_id(str(raw), "steam_appids")
+                except ValueError:
+                    continue
+                if aid not in appids:
+                    appids.append(aid)
+
+        if isinstance(body.get("workshop_ids"), list):
+            for raw in body["workshop_ids"][:50]:
+                try:
+                    wid = self._normalize_steam_id(str(raw), "workshop_item_ids")
+                except ValueError:
+                    continue
+                if wid not in workshop_ids:
+                    workshop_ids.append(wid)
+
+        if not appids and not workshop_ids and target_sessions:
+            for _, entry in target_sessions:
+                for aid in self.plugin._normalize_appids(entry.get("steam_appids", [])):
+                    if aid not in appids:
+                        appids.append(aid)
+                for wid in self.plugin._normalize_workshop_item_ids(entry.get("workshop_item_ids", [])):
+                    if wid not in workshop_ids:
+                        workshop_ids.append(wid)
+            if refresh_all:
+                for aid in self.plugin._normalize_appids(self.plugin._cfg("steam_appids", [])):
+                    if aid not in appids:
+                        appids.append(aid)
+                for wid in self.plugin._normalize_workshop_item_ids(self.plugin._cfg("workshop_item_ids", [])):
+                    if wid not in workshop_ids:
+                        workshop_ids.append(wid)
+
+        group_names: dict[str, str] = {}
+        if (refresh_groups or refresh_all or session_index is not None) and hasattr(
+            self.plugin, "_resolve_group_name"
+        ):
+            async def _fetch_gname(idx: int, umo: str) -> None:
+                name = await self.plugin._resolve_group_name(umo, force=force)
+                if name:
+                    group_names[str(idx)] = name
+
+            await asyncio.gather(
+                *(
+                    _fetch_gname(idx, str(entry.get("umo") or ""))
+                    for idx, entry in target_sessions
+                ),
+                return_exceptions=True,
+            )
+
+        game_result: dict[str, Any] = {"names": {}, "covers": {}}
+        if appids and hasattr(self.plugin, "_refresh_game_metadata"):
+            game_result = await self.plugin._refresh_game_metadata(
+                appids[:50],
+                refresh_covers=refresh_covers,
+                force=force,
+            )
+
+        workshop_result: dict[str, Any] = {}
+        if workshop_ids and hasattr(self.plugin, "_resolve_workshop_names"):
+            workshop_result = await self.plugin._resolve_workshop_names(
+                workshop_ids[:50],
+                force=force,
+            )
+
+        return json_response(
+            {
+                "data": {
+                    "group_names": group_names,
+                    "games": game_result.get("names", {}),
+                    "covers": game_result.get("covers", {}),
+                    "workshop": workshop_result,
+                }
+            }
+        )

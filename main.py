@@ -94,6 +94,10 @@ class AliceSteamMonitor(
         self._news_image_dir.mkdir(parents=True, exist_ok=True)
         self._free_games_history_path = self._data_dir / "free_games_history.json"
         self._manual_appid_name_map_path = self._data_dir / "manual_appid_name_map.json"
+        self._session_meta_path = self._data_dir / "session_meta_cache.json"
+        self._workshop_meta_path = self._data_dir / "workshop_meta_cache.json"
+        self._session_meta_cache: dict[str, dict[str, Any]] | None = None
+        self._workshop_meta_cache: dict[str, dict[str, Any]] | None = None
 
         self._client: httpx.AsyncClient | None = None
         self._client_signature: str = ""

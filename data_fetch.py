@@ -1227,6 +1227,13 @@ class DataFetchMixin:
                         url_network_unreachable = True
 
             if news:
+                if news.title and not news.title.startswith("创意工坊 #"):
+                    consumer_app = (
+                        str(detail.get("consumer_app_id") or "").strip()
+                        if isinstance(detail, dict)
+                        else ""
+                    ) or str(news.appid or "").strip()
+                    self._remember_workshop_meta(workshop_id, news.title, consumer_app)
                 change_note_raw, url_author = await self._fetch_workshop_changelog_meta(workshop_id)
                 change_note = self._summarize_text(change_note_raw, 180) if change_note_raw else "暂无"
                 if from_api:
@@ -1956,4 +1963,266 @@ class DataFetchMixin:
             else:
                 names[appid] = str(name)
         return names
+
+    # --- session group name & workshop metadata cache ---
+    def _load_session_meta_cache(self) -> dict[str, dict[str, Any]]:
+        if self._session_meta_cache is not None:
+            return self._session_meta_cache
+        path = getattr(self, "_session_meta_path", None)
+        data: dict[str, dict[str, Any]] = {}
+        if path is not None and path.exists():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    for key, val in raw.items():
+                        if isinstance(val, dict):
+                            data[str(key)] = val
+            except Exception:
+                pass
+        self._session_meta_cache = data
+        return data
+
+    def _save_session_meta_cache(self) -> None:
+        path = getattr(self, "_session_meta_path", None)
+        cache = self._session_meta_cache
+        if path is None or cache is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+            tmp.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+        except Exception:
+            pass
+
+    def _remember_session_group_name(self, umo: str, group_name: str) -> None:
+        clean_umo = str(umo or "").strip()
+        clean_name = str(group_name or "").strip()[:120]
+        if not clean_umo or not clean_name:
+            return
+        cache = self._load_session_meta_cache()
+        existing = cache.get(clean_umo)
+        if existing and existing.get("group_name") == clean_name and time.time() - float(existing.get("updated_at") or 0) < 3600:
+            return
+        cache[clean_umo] = {"group_name": clean_name, "updated_at": int(time.time())}
+        self._save_session_meta_cache()
+
+    def _get_cached_group_name(self, umo: str) -> str:
+        cache = self._load_session_meta_cache()
+        entry = cache.get(str(umo or "").strip())
+        if isinstance(entry, dict):
+            return str(entry.get("group_name") or "").strip()
+        return ""
+
+    async def _resolve_group_name(self, umo: str, force: bool = False) -> str:
+        clean_umo = str(umo or "").strip()
+        parts = clean_umo.split(":", 2)
+        if len(parts) != 3 or parts[1] != "GroupMessage":
+            return ""
+        platform_id, _, group_id = parts
+        cache = self._load_session_meta_cache()
+        cached = cache.get(clean_umo)
+        if (
+            not force
+            and isinstance(cached, dict)
+            and cached.get("group_name")
+            and time.time() - float(cached.get("updated_at") or 0) < 86400
+        ):
+            return str(cached["group_name"]).strip()
+
+        ctx = getattr(self, "context", None)
+        pm = getattr(ctx, "platform_manager", None) if ctx is not None else None
+        get_insts = getattr(pm, "get_insts", None) if pm is not None else None
+        insts = get_insts() if callable(get_insts) else []
+        candidates = []
+        for inst in insts or []:
+            meta_fn = getattr(inst, "meta", None)
+            meta = meta_fn() if callable(meta_fn) else None
+            inst_id = str(getattr(meta, "id", "") or "").strip()
+            inst_name = str(getattr(meta, "name", "") or "").strip()
+            if inst_id == platform_id or inst_name == platform_id:
+                candidates.insert(0, inst)
+            else:
+                candidates.append(inst)
+
+        resolved = ""
+        for inst in candidates:
+            get_client = getattr(inst, "get_client", None)
+            client = get_client() if callable(get_client) else getattr(inst, "bot", None)
+            if client is None:
+                continue
+            try:
+                # OneBot / aiocqhttp
+                get_group_info = getattr(client, "get_group_info", None)
+                if callable(get_group_info) and group_id.isdigit():
+                    info = await asyncio.wait_for(
+                        get_group_info(group_id=int(group_id), no_cache=bool(force)),
+                        timeout=3.5,
+                    )
+                    if isinstance(info, dict):
+                        resolved = str(info.get("group_name") or "").strip()
+                        if resolved:
+                            break
+                # Telegram
+                get_chat = getattr(client, "get_chat", None)
+                if callable(get_chat):
+                    chat_id: Any = int(group_id) if group_id.lstrip("-").isdigit() else group_id
+                    chat = await asyncio.wait_for(get_chat(chat_id), timeout=3.5)
+                    resolved = str(getattr(chat, "title", "") or "").strip()
+                    if resolved:
+                        break
+                # Discord
+                get_channel = getattr(client, "get_channel", None)
+                if callable(get_channel) and group_id.isdigit():
+                    ch = get_channel(int(group_id))
+                    if ch is None and callable(getattr(client, "fetch_channel", None)):
+                        ch = await asyncio.wait_for(client.fetch_channel(int(group_id)), timeout=3.5)
+                    resolved = str(getattr(ch, "name", "") or "").strip()
+                    if resolved:
+                        break
+                # Satori
+                guild_get = getattr(client, "guild_get", None)
+                if callable(guild_get):
+                    g = await asyncio.wait_for(guild_get(guild_id=group_id), timeout=3.5)
+                    resolved = str(getattr(g, "name", "") or "").strip()
+                    if resolved:
+                        break
+            except Exception:
+                continue
+
+        if resolved:
+            self._remember_session_group_name(clean_umo, resolved)
+            return resolved
+        return self._get_cached_group_name(clean_umo)
+
+    def _load_workshop_meta_cache(self) -> dict[str, dict[str, Any]]:
+        if self._workshop_meta_cache is not None:
+            return self._workshop_meta_cache
+        path = getattr(self, "_workshop_meta_path", None)
+        data: dict[str, dict[str, Any]] = {}
+        if path is not None and path.exists():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    for key, val in raw.items():
+                        if isinstance(val, dict):
+                            data[str(key)] = val
+            except Exception:
+                pass
+        self._workshop_meta_cache = data
+        return data
+
+    def _save_workshop_meta_cache(self) -> None:
+        path = getattr(self, "_workshop_meta_path", None)
+        cache = self._workshop_meta_cache
+        if path is None or cache is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+            tmp.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+        except Exception:
+            pass
+
+    def _remember_workshop_meta(self, item_id: str, title: str, consumer_app_id: str = "") -> None:
+        clean_id = str(item_id or "").strip()
+        clean_title = str(title or "").strip()[:180]
+        if not clean_id or not clean_title:
+            return
+        cache = self._load_workshop_meta_cache()
+        cache[clean_id] = {
+            "title": clean_title,
+            "consumer_app_id": str(consumer_app_id or "").strip(),
+            "updated_at": int(time.time()),
+        }
+        self._save_workshop_meta_cache()
+
+    async def _resolve_workshop_names(
+        self,
+        item_ids: list[str],
+        force: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        clean_ids = [str(v).strip() for v in item_ids if str(v).strip().isdigit()]
+        if not clean_ids:
+            return {}
+        cache = self._load_workshop_meta_cache()
+        missing = [
+            wid
+            for wid in clean_ids
+            if force or not (isinstance(cache.get(wid), dict) and cache[wid].get("title"))
+        ]
+        if missing:
+            await self._ensure_http_client()
+            resolved_ids: set[str] = set()
+            try:
+                details = await self._fetch_workshop_details(missing)
+                for row in details or []:
+                    if not isinstance(row, dict):
+                        continue
+                    wid = str(row.get("publishedfileid") or "").strip()
+                    title = str(row.get("title") or "").strip()
+                    app_id = str(row.get("consumer_app_id") or "").strip()
+                    if wid and title:
+                        self._remember_workshop_meta(wid, title, app_id)
+                        resolved_ids.add(wid)
+            except Exception:
+                pass
+            still_missing = [wid for wid in missing if wid not in resolved_ids]
+            if still_missing:
+                async def _fetch_one(wid: str) -> None:
+                    try:
+                        item = await self._fetch_workshop_detail_by_url(wid)
+                        if item and item.title and not item.title.startswith("创意工坊 #"):
+                            self._remember_workshop_meta(wid, item.title, str(item.appid or ""))
+                    except Exception:
+                        pass
+
+                await asyncio.gather(*(_fetch_one(wid) for wid in still_missing[:12]), return_exceptions=True)
+
+        cache = self._load_workshop_meta_cache()
+        return {wid: dict(cache[wid]) for wid in clean_ids if wid in cache}
+
+    async def _refresh_game_metadata(
+        self,
+        appids: list[str],
+        refresh_covers: bool = True,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        clean_ids = [str(v).strip() for v in appids if str(v).strip().isdigit()]
+        if not clean_ids:
+            return {"names": {}, "covers": {}}
+        lang = self._steam_lang().lower()
+        if force:
+            cache = self._load_name_cache()
+            changed = False
+            for appid in clean_ids:
+                for key in (f"{appid}:{lang}", f"{appid}:schinese", f"{appid}:english"):
+                    if key in cache:
+                        cache.pop(key, None)
+                        changed = True
+                self._clear_fail_cooldown(self._header_fail_until, appid)
+                if refresh_covers:
+                    cover_path = self._app_header_dir / f"{appid}.jpg"
+                    try:
+                        cover_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            if changed:
+                self._save_name_cache()
+
+        await self._ensure_http_client()
+        names = await self._resolve_app_names(clean_ids)
+        covers: dict[str, bool] = {}
+        if refresh_covers:
+            async def _fetch_cover(appid: str) -> None:
+                try:
+                    img = await self._get_app_header_image(appid)
+                    covers[appid] = img is not None or (self._app_header_dir / f"{appid}.jpg").is_file()
+                except Exception:
+                    covers[appid] = (self._app_header_dir / f"{appid}.jpg").is_file()
+
+            await asyncio.gather(*(_fetch_cover(appid) for appid in clean_ids[:20]), return_exceptions=True)
+        return {"names": names, "covers": covers}
+
 

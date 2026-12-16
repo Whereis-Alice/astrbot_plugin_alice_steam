@@ -371,6 +371,7 @@ class WebUITest(unittest.IsolatedAsyncioTestCase):
         self.assertIn((f"{prefix}/covers/<appid>/delete", ("POST",)), routes)
         self.assertIn((f"{prefix}/poll/trigger", ("POST",)), routes)
         self.assertIn((f"{prefix}/resolve-names", ("POST",)), routes)
+        self.assertIn((f"{prefix}/metadata/refresh", ("POST",)), routes)
         self.assertEqual(
             {tool.name for tool in llm_tools},
             {
@@ -477,6 +478,58 @@ class WebUITest(unittest.IsolatedAsyncioTestCase):
             res["payload"]["data"]["names"],
             {"730": "Game 730", "570": "Game 570"},
         )
+
+    async def test_refresh_metadata_and_cached_group_workshop_names(self):
+        self.config["subscription_settings"] = {
+            "sessions": [
+                {
+                    "__template_key": "session",
+                    "label": "",
+                    "umo": "qq-a:GroupMessage:100",
+                    "enabled": True,
+                    "steam_appids": ["2742830"],
+                    "workshop_item_ids": ["2893332653"],
+                    "free_games_mode": "inherit",
+                    "message_mode": "inherit",
+                }
+            ]
+        }
+
+        async def _fake_group_name(umo, force=False):
+            self.plugin._remember_session_group_name(umo, "爱丽丝测试群")
+            return "爱丽丝测试群"
+
+        async def _fake_game_meta(appids, refresh_covers=True, force=False):
+            cache = self.plugin._load_name_cache()
+            cache["2742830:schinese"] = "演示游戏"
+            self.plugin._save_name_cache()
+            return {"names": {"2742830": "演示游戏"}, "covers": {"2742830": False}}
+
+        async def _fake_ws_names(item_ids, force=False):
+            self.plugin._remember_workshop_meta("2893332653", "演示工坊模组", "2742830")
+            return {"2893332653": {"title": "演示工坊模组", "consumer_app_id": "2742830"}}
+
+        self.plugin._resolve_group_name = _fake_group_name
+        self.plugin._refresh_game_metadata = _fake_game_meta
+        self.plugin._resolve_workshop_names = _fake_ws_names
+
+        self.request.payload = {"session_index": 0, "force": True}
+        res = await self.webui.refresh_metadata()
+        self.assertEqual(res["status_code"], 200)
+        payload = res["payload"]["data"]
+        self.assertEqual(payload["group_names"]["0"], "爱丽丝测试群")
+        self.assertEqual(payload["games"]["2742830"], "演示游戏")
+        self.assertEqual(payload["workshop"]["2893332653"]["title"], "演示工坊模组")
+
+        dash = await self.webui.dashboard()
+        ddata = dash["payload"]["data"]
+        self.assertEqual(ddata["sessions"][0]["group_name"], "爱丽丝测试群")
+        self.assertEqual(ddata["workshop_meta"]["2893332653"]["title"], "演示工坊模组")
+        self.assertNotIn("100", json.dumps(ddata["sessions"][0], ensure_ascii=False))
+
+        games_res = await self.webui.games()
+        items = {item["appid"]: item["name"] for item in games_res["payload"]["data"]["items"]}
+        self.assertEqual(items.get("2742830"), "演示游戏")
 
 
 if __name__ == "__main__":
