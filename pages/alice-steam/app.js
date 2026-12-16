@@ -50,14 +50,21 @@
   };
 
   /* ==================== NETWORK & TOAST ==================== */
+  function unwrap(res) {
+    if (res && typeof res === "object" && "data" in res && res.data && typeof res.data === "object") {
+      return res.data;
+    }
+    return res;
+  }
+
   async function apiGet(path) {
     if (!bridge) throw new Error("AstrBot Plugin Page Bridge 尚未就绪");
-    return bridge.apiGet(path);
+    return unwrap(await bridge.apiGet(path));
   }
 
   async function apiPost(path, body = {}) {
     if (!bridge) throw new Error("AstrBot Plugin Page Bridge 尚未就绪");
-    return bridge.apiPost(path, body);
+    return unwrap(await bridge.apiPost(path, body));
   }
 
   function toast(message, type = "info") {
@@ -169,8 +176,7 @@
     if (state.coverLoading.has(appid)) return null;
     state.coverLoading.add(appid);
     try {
-      const res = await apiGet(`/covers/${encodeURIComponent(appid)}`);
-      const data = res?.data;
+      const data = await apiGet(`/covers/${encodeURIComponent(appid)}`);
       if (data?.base64) {
         const url = `data:${data.content_type || "image/jpeg"};base64,${data.base64}`;
         state.coverCache.set(appid, url);
@@ -226,11 +232,11 @@
       const [dashRes, setRes, gamesRes] = await Promise.all([
         apiGet("/dashboard"),
         apiGet("/settings"),
-        apiGet("/games").catch(() => ({ data: { items: [], language: "schinese" } })),
+        apiGet("/games").catch(() => ({ items: [], language: "schinese" })),
       ]);
-      state.dashboard = dashRes?.data || null;
-      applySettingsResponse(setRes?.data || null);
-      applyGamesResponse(gamesRes?.data || { items: [], language: "schinese" });
+      state.dashboard = dashRes || null;
+      applySettingsResponse(setRes || null);
+      applyGamesResponse(gamesRes || { items: [], language: "schinese" });
       renderGlobalStatus();
       renderOverviewPage();
       if (state.page === "subscriptions") renderSubscriptionsPage();
@@ -1177,7 +1183,7 @@
   async function resolveAndRefreshNames(appids) {
     try {
       const res = await apiPost("/resolve-names", { appids });
-      const names = res?.data?.names || {};
+      const names = res?.names || {};
       let updated = false;
       for (const [id, name] of Object.entries(names)) {
         if (name) {
@@ -1307,7 +1313,7 @@
     try {
       await apiPost("/games", { appid, language, delete: true });
       const gamesRes = await apiGet("/games");
-      applyGamesResponse(gamesRes?.data);
+      applyGamesResponse(gamesRes);
       renderLibraryPage();
       toast(`已删除 ${appid} (${language}) 的手工名称覆盖`, "success");
     } catch (error) {
@@ -1320,7 +1326,7 @@
       await apiPost(`/covers/${encodeURIComponent(appid)}/delete`, {});
       state.coverCache.delete(appid);
       const gamesRes = await apiGet("/games");
-      applyGamesResponse(gamesRes?.data);
+      applyGamesResponse(gamesRes);
       renderLibraryPage();
       toast(`已清除 ${appid} 的本地封面缓存`, "success");
     } catch (error) {
@@ -1588,7 +1594,7 @@
       btn.disabled = true;
       try {
         const res = await apiPost("/poll/trigger", {});
-        toast(res?.data?.message || "已触发一次立即轮询", "success");
+        toast(res?.message || "已触发一次立即轮询", "success");
         window.setTimeout(() => loadAllData(true), 1200);
         window.setTimeout(() => loadAllData(true), 4500);
       } catch (error) {
@@ -1704,7 +1710,7 @@
     byId("btn-reload-library").addEventListener("click", async () => {
       try {
         const res = await apiGet("/games");
-        applyGamesResponse(res?.data);
+        applyGamesResponse(res);
         renderLibraryPage();
         toast("游戏库已刷新", "info");
       } catch (error) {
@@ -1720,7 +1726,7 @@
       try {
         await apiPost("/games", { appid, language, name });
         const res = await apiGet("/games");
-        applyGamesResponse(res?.data);
+        applyGamesResponse(res);
         renderLibraryPage();
         form.elements.appid.value = "";
         form.elements.name.value = "";
