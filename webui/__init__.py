@@ -153,13 +153,19 @@ class AliceSteamWebUI:
         if not isinstance(entries, list):
             return []
         summaries: list[dict[str, Any]] = []
-        for entry in entries:
+        for entry_index, entry in enumerate(entries):
             if not isinstance(entry, dict):
                 continue
             umo = str(entry.get("umo") or "").strip()
             parts = umo.split(":", 2)
+            message_type = parts[1] if len(parts) == 3 else ""
+            conversation_type = {
+                "GroupMessage": "group",
+                "FriendMessage": "private",
+                "PrivateMessage": "private",
+            }.get(message_type, "other")
             target = (
-                f"{parts[0]}:{parts[1]}:•••"
+                f"{parts[0]}:{message_type}:•••"
                 if len(parts) == 3
                 else "会话标识无效"
             )
@@ -170,8 +176,16 @@ class AliceSteamWebUI:
                 valid = False
             summaries.append(
                 {
+                    "entry_index": entry_index,
                     "label": str(entry.get("label") or "").strip()[:80],
                     "target": target,
+                    "platform": parts[0] if len(parts) == 3 else "unknown",
+                    "conversation_type": conversation_type,
+                    "conversation_label": {
+                        "group": "群聊",
+                        "private": "私聊",
+                        "other": "其他会话",
+                    }[conversation_type],
                     "enabled": bool(entry.get("enabled", True)),
                     "game_count": len(
                         self.plugin._normalize_appids(entry.get("steam_appids", []))

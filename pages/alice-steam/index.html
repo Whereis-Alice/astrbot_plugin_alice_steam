@@ -14,11 +14,13 @@
       <aside class="sidebar">
         <div class="brand">
           <img class="brand-mark" src="./logo.png" alt="" />
-          <div><strong>爱丽丝的Steam监控</strong><small>游戏动态与订阅</small></div>
+          <div class="brand-copy"><strong>爱丽丝的Steam监控</strong><small>游戏动态与订阅</small></div>
+          <button id="sidebar-toggle" class="sidebar-toggle" type="button" aria-label="收起侧栏" aria-expanded="true" title="收起侧栏"><span class="sidebar-toggle-icon" aria-hidden="true">«</span></button>
         </div>
         <nav aria-label="页面导航">
-          <button class="nav-item active" data-page="home">概览主页</button>
-          <button class="nav-item" data-page="settings">插件配置</button>
+          <button class="nav-item active" data-page="home" aria-label="运行概览" title="运行概览"><span class="nav-icon" aria-hidden="true">⌂</span><span class="nav-label">运行概览</span></button>
+          <button class="nav-item" data-page="subscriptions" aria-label="订阅管理" title="订阅管理"><span class="nav-icon" aria-hidden="true">◈</span><span class="nav-label">订阅管理</span></button>
+          <button class="nav-item" data-page="settings" aria-label="插件配置" title="插件配置"><span class="nav-icon" aria-hidden="true">⚙</span><span class="nav-label">插件配置</span></button>
         </nav>
         <div class="sidebar-note">AstrBot 插件扩展页</div>
       </aside>
@@ -54,19 +56,14 @@
               <div class="art-label art-label-top"><span>监控状态</span><strong>游戏动态</strong></div>
               <div class="art-label art-label-bottom"><span>最近 7 天</span><strong>免费游戏记录</strong></div>
             </div>
-            <button class="primary hero-action" data-open-settings>
-              <span>管理插件配置</span><span class="button-arrow" aria-hidden="true">→</span>
+            <button class="primary hero-action" data-open-page="subscriptions">
+              <span>管理订阅</span><span class="button-arrow" aria-hidden="true">→</span>
             </button>
           </div>
           <div id="metric-grid" class="metric-grid"></div>
-          <section class="panel">
-            <div class="section-heading">
-              <div><p class="eyebrow">订阅管理</p><h2>会话订阅</h2></div>
-              <span id="session-summary" class="section-counter"></span>
-            </div>
-            <label class="session-search">搜索会话<input id="session-search" type="search" placeholder="按备注、平台或状态搜索" autocomplete="off" /></label>
-            <div id="subscription-overview" class="subscription-overview"></div>
-            <div id="sessions" class="session-list"></div>
+          <section class="panel overview-subscription panel-action-row">
+            <div><p class="eyebrow">订阅管理</p><h2>按群聊与私聊分别安排推送</h2><p id="overview-subscription-copy" class="muted">查看每个会话的游戏、工坊和消息设置。</p></div>
+            <button class="secondary" data-open-page="subscriptions">打开订阅管理 <span aria-hidden="true">→</span></button>
           </section>
           <section class="panel">
             <div class="section-heading">
@@ -84,6 +81,38 @@
             <div id="polling-track" class="polling-track" aria-hidden="true"></div>
             <div id="runtime" class="runtime-grid"></div>
           </section>
+        </section>
+        <section id="subscriptions-page" class="page-section hidden">
+          <section class="panel subscriptions-intro">
+            <div class="subscriptions-intro-copy"><p class="eyebrow">订阅管理 · 会话分发</p><h2>每个群聊，都有自己的 Steam 关注清单。</h2><p class="muted">先看群聊，再看私聊；按平台实例分组，快速找到目标并核对推送内容。</p></div>
+            <div id="subscription-stats" class="subscription-stats" aria-live="polite"></div>
+          </section>
+          <section class="panel subscription-workspace">
+            <div class="subscription-toolbar-heading"><div><p class="eyebrow">选择订阅目标</p><h2>找到要管理的群聊或会话</h2></div><div class="subscription-toolbar-actions"><span id="subscription-result-count" class="section-counter"></span><button id="add-session" class="primary" type="button">＋ 添加会话</button></div></div>
+            <div class="subscription-toolbar" role="search" aria-label="筛选订阅会话">
+              <div class="conversation-filter-tabs" role="group" aria-label="按会话类型筛选">
+                <button type="button" class="conversation-filter" data-conversation-filter="group">群聊</button>
+                <button type="button" class="conversation-filter" data-conversation-filter="private">私聊</button>
+                <button type="button" class="conversation-filter" data-conversation-filter="other">其他</button>
+                <button type="button" class="conversation-filter active" data-conversation-filter="all">全部</button>
+              </div>
+              <label class="subscription-query">搜索备注或平台<input id="subscription-query" type="search" placeholder="例如：开黑群、qq-a" autocomplete="off" /></label>
+              <label>平台<select id="subscription-platform"><option value="all">全部平台</option></select></label>
+              <label>状态<select id="subscription-status"><option value="all">全部状态</option><option value="enabled">已启用</option><option value="paused">已暂停</option><option value="invalid">需检查</option></select></label>
+            </div>
+            <div class="subscription-session-row"><label for="subscription-session-select">当前会话</label><select id="subscription-session-select" aria-label="选择要管理的会话"></select><span id="subscription-session-hint" class="muted"></span></div>
+            <div id="subscription-scope" class="subscription-scope"></div>
+            <div id="selected-session" class="selected-session-area" aria-live="polite"></div>
+          </section>
+          <dialog id="add-session-dialog" class="subscription-dialog">
+            <form id="add-session-form" method="dialog">
+              <div class="dialog-heading"><div><p class="eyebrow">新订阅目标</p><h2>添加群聊或私聊</h2></div><button class="icon-button" type="button" data-close-dialog aria-label="关闭">×</button></div>
+              <label>备注名称<input name="label" maxlength="80" placeholder="例如：周末开黑群" /></label>
+              <label>会话标识（UMO）<input name="umo" required maxlength="500" placeholder="粘贴 /sid 返回的完整标识" /></label>
+              <p class="muted">在目标群聊或私聊发送 <code>/sid</code> 获取完整标识。只在添加时需要；列表中会隐藏群号和用户 ID。</p>
+              <div class="button-row"><button class="secondary" type="button" data-close-dialog>取消</button><button class="primary" type="submit">添加会话</button></div>
+            </form>
+          </dialog>
         </section>
         <section id="settings-page" class="page-section hidden">
           <div class="panel settings-intro">

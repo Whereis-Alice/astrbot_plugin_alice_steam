@@ -163,8 +163,34 @@ class WebUITest(unittest.IsolatedAsyncioTestCase):
         data = result["payload"]["data"]
         self.assertEqual(data["session_count"], 1)
         self.assertEqual(data["sessions"][0]["label"], "测试群")
+        self.assertEqual(data["sessions"][0]["entry_index"], 0)
         self.assertEqual(data["sessions"][0]["target"], "qq-a:GroupMessage:•••")
+        self.assertEqual(data["sessions"][0]["platform"], "qq-a")
+        self.assertEqual(data["sessions"][0]["conversation_type"], "group")
+        self.assertEqual(data["sessions"][0]["conversation_label"], "群聊")
+        self.assertNotIn("100", json.dumps(data["sessions"][0], ensure_ascii=False))
         self.assertEqual(len(data["calendar"]), 7)
+
+    async def test_dashboard_classifies_private_sessions_without_exposing_target_id(self):
+        self.config["subscription_settings"] = {
+            "sessions": [
+                {
+                    "label": "测试私聊",
+                    "umo": "telegram:FriendMessage:user-12345",
+                    "enabled": True,
+                    "steam_appids": [],
+                    "workshop_item_ids": [],
+                    "free_games_mode": "inherit",
+                    "message_mode": "inherit",
+                }
+            ]
+        }
+        result = await self.webui.dashboard()
+        session = result["payload"]["data"]["sessions"][0]
+        self.assertEqual(session["platform"], "telegram")
+        self.assertEqual(session["conversation_type"], "private")
+        self.assertEqual(session["conversation_label"], "私聊")
+        self.assertNotIn("user-12345", json.dumps(session, ensure_ascii=False))
 
     async def test_games_endpoint_loads_automatic_name_map(self):
         empty_map = Path(self.tmp.name) / "missing-appid-map.json"

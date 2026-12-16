@@ -2,7 +2,18 @@
   "use strict";
 
   const api = window.AstrBotPluginView;
-  const state = { settings: null, dashboard: null, dirty: false, sessionQuery: "", clearSecrets: new Set(), secretDraft: new Map() };
+  const state = {
+    settings: null,
+    dashboard: null,
+    dirty: false,
+    subscriptionFilters: { query: "", platform: "all", type: "all", status: "all" },
+    selectedSessionIndex: null,
+    subscriptionTab: "games",
+    subscriptionSaving: false,
+    gameNames: Object.create(null),
+    clearSecrets: new Set(),
+    secretDraft: new Map(),
+  };
   const byId = (id) => document.getElementById(id);
 
   async function get(path) {
@@ -27,11 +38,21 @@
   }
 
   function setPage(name) {
-    const home = name === "home";
-    byId("home-page").classList.toggle("hidden", !home);
-    byId("settings-page").classList.toggle("hidden", home);
-    byId("page-title").textContent = home ? "运行概览" : "插件配置";
-    document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.page === name));
+    const page = ["home", "subscriptions", "settings"].includes(name) ? name : "home";
+    byId("home-page").classList.toggle("hidden", page !== "home");
+    byId("subscriptions-page").classList.toggle("hidden", page !== "subscriptions");
+    byId("settings-page").classList.toggle("hidden", page !== "settings");
+    byId("page-title").textContent = { home: "运行概览", subscriptions: "订阅管理", settings: "插件配置" }[page];
+    document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.page === page));
+  }
+
+  function setSidebarCollapsed(collapsed) {
+    document.body.classList.toggle("sidebar-collapsed", collapsed);
+    const button = byId("sidebar-toggle");
+    button.setAttribute("aria-expanded", String(!collapsed));
+    button.setAttribute("aria-label", collapsed ? "展开侧栏" : "收起侧栏");
+    button.title = collapsed ? "展开侧栏" : "收起侧栏";
+    button.querySelector(".sidebar-toggle-icon").textContent = collapsed ? "»" : "«";
   }
 
   async function openSessionEditor(index) {
@@ -45,6 +66,17 @@
       card?.scrollIntoView({ behavior: "smooth", block: "center" });
       card?.querySelector("input,textarea,select")?.focus({ preventScroll: true });
     }, 0);
+  }
+
+  async function openSubscriptionSettings() {
+    if (state.dirty && !window.confirm("当前有未保存的更改。放弃更改并打开订阅设置？")) return;
+    await loadSettings();
+    setPage("settings");
+    const group = document.querySelector('[data-group-key="subscription_settings"]');
+    if (group) {
+      group.open = true;
+      group.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
   }
 
   function fmtDate(date) {
@@ -62,6 +94,420 @@
       hour: "2-digit",
       minute: "2-digit",
     }).format(parsed);
+  }
+
+  function subscriptionEntries() {
+    return state.settings?.groups?.subscription_settings?.values?.sessions || [];
+  }
+
+  function copySubscriptionEntries(entries) {
+    return entries.map((entry) => ({
+      ...entry,
+      steam_appids: Array.isArray(entry?.steam_appids) ? [...entry.steam_appids] : [],
+      workshop_item_ids: Array.isArray(entry?.workshop_item_ids) ? [...entry.workshop_item_ids] : [],
+    }));
+  }
+
+  function newBaselineToken() {
+    if (window.crypto?.randomUUID) return window.crypto.randomUUID().replaceAll("-", "");
+    if (window.crypto?.getRandomValues) {
+      const bytes = new Uint8Array(16);
+      window.crypto.getRandomValues(bytes);
+      return [...bytes].map((value) => value.toString(16).padStart(2, "0")).join("");
+    }
+    return `${Date.now()}${Math.random().toString(16).slice(2)}`;
+  }
+
+  async function writeSubscriptionEntries(entries, successMessage, selectedIndex = state.selectedSessionIndex) {
+    if (state.subscriptionSaving) return false;
+    if (state.dirty) {
+      notify("插件配置页有未保存的修改。请先保存或放弃这些修改，再管理订阅。", "error");
+      return false;
+    }
+    const revision = state.settings?.revision;
+    if (!revision) {
+      notify("配置版本尚未载入，请重新打开订阅管理后再试。", "error");
+      return false;
+    }
+    state.subscriptionSaving = true;
+    try {
+      await post("/settings", {
+        revision,
+        groups: { subscription_settings: { sessions: entries } },
+      });
+      state.selectedSessionIndex = selectedIndex;
+      state.dirty = false;
+      renderSettings(await get("/settings"));
+      renderDashboard(await get("/dashboard"));
+      notify(successMessage, "success");
+      return true;
+    } catch (error) {
+      if (/配置已被其他页面或指令修改/.test(error.message || "")) {
+        try {
+          renderSettings(await get("/settings"));
+          renderDashboard(await get("/dashboard"));
+        } catch (_) { /* Keep the original conflict message visible. */ }
+        notify("配置刚刚在其他位置更新，页面已重新载入；请核对后再操作。", "error");
+      } else {
+        notify(error.message || "订阅保存失败。", "error");
+      }
+      return false;
+    } finally {
+      state.subscriptionSaving = false;
+      if (state.dashboard) renderSubscriptionManager(state.dashboard);
+    }
+  }
+
+  function renderSelectedSession(session) {
+    const host = byId("selected-session");
+    host.replaceChildren();
+    if (!session) {
+      const empty = document.createElement("div");
+      empty.className = "subscription-empty selected-session-empty";
+      const heading = document.createElement("strong");
+      const copy = document.createElement("p");
+      const action = document.createElement("button");
+      action.type = "button";
+      action.className = "secondary";
+      if (!(state.dashboard?.sessions || []).length) {
+        heading.textContent = "还没有单独的订阅会话";
+        copy.textContent = "当前推送使用全局配置。添加会话后，可以为每个群聊单独管理游戏、工坊和推送方式。";
+        action.className = "primary";
+        action.textContent = "添加会话";
+        action.addEventListener("click", () => byId("add-session-dialog").showModal());
+      } else {
+        heading.textContent = "没有符合筛选条件的会话";
+        copy.textContent = "可清除搜索或切换会话类型，查看其他订阅目标。";
+        action.textContent = "显示全部会话";
+        action.addEventListener("click", () => {
+          state.subscriptionFilters = { query: "", platform: "all", type: "all", status: "all" };
+          renderSubscriptionManager(state.dashboard);
+        });
+      }
+      empty.append(heading, copy, action);
+      host.append(empty);
+      return;
+    }
+
+    const entryIndex = session.entry_index;
+    const entry = session.entry || {};
+    const type = session.conversation_type || "other";
+    const typeLabel = { group: "群聊", private: "私聊", other: "其他会话" }[type];
+    const canWrite = Boolean(session.valid && state.settings?.revision);
+    const card = document.createElement("section");
+    card.className = "selected-session-card";
+    const header = document.createElement("div");
+    header.className = "selected-session-header";
+    const identity = document.createElement("div");
+    identity.className = "selected-session-identity";
+    const icon = document.createElement("span");
+    icon.className = `conversation-icon icon-${type}`;
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = type === "group" ? "群" : type === "private" ? "私" : "会";
+    const heading = document.createElement("div");
+    const title = document.createElement("h3");
+    title.textContent = session.label || `${typeLabel}订阅`;
+    const subtitle = document.createElement("p");
+    subtitle.textContent = `${typeLabel} · ${session.platform || "未知平台"} · ${session.target}`;
+    heading.append(title, subtitle);
+    identity.append(icon, heading);
+
+    const actions = document.createElement("div");
+    actions.className = "selected-session-actions";
+    const enabledLabel = document.createElement("label");
+    enabledLabel.className = `push-switch${entry.enabled === false ? " is-off" : ""}`;
+    const enabledToggle = document.createElement("input");
+    enabledToggle.id = "subscription-enabled-toggle";
+    enabledToggle.type = "checkbox";
+    enabledToggle.checked = entry.enabled !== false;
+    enabledToggle.disabled = !canWrite;
+    enabledToggle.setAttribute("aria-label", "启用此会话的自动推送");
+    const switchVisual = document.createElement("span");
+    switchVisual.className = "push-switch-track";
+    const switchText = document.createElement("span");
+    switchText.textContent = entry.enabled === false ? "推送已暂停" : "推送已启用";
+    enabledLabel.append(enabledToggle, switchVisual, switchText);
+    enabledToggle.addEventListener("change", () => {
+      const next = copySubscriptionEntries(subscriptionEntries());
+      const resuming = enabledToggle.checked && next[entryIndex]?.enabled === false;
+      next[entryIndex].enabled = enabledToggle.checked;
+      if (resuming) next[entryIndex].baseline_token = newBaselineToken();
+      writeSubscriptionEntries(next, enabledToggle.checked ? "已恢复此会话的自动推送。" : "已暂停此会话的自动推送。");
+    });
+    const removeSession = document.createElement("button");
+    removeSession.type = "button";
+    removeSession.className = "danger-button";
+    removeSession.textContent = "删除会话";
+    removeSession.disabled = !canWrite;
+    removeSession.addEventListener("click", async () => {
+      if (!window.confirm(`删除“${session.label || typeLabel}”的订阅规则？此操作不会删除其他会话。`)) return;
+      const next = copySubscriptionEntries(subscriptionEntries());
+      next.splice(entryIndex, 1);
+      await writeSubscriptionEntries(next, "会话订阅已删除。", null);
+    });
+    actions.append(enabledLabel, removeSession);
+    header.append(identity, actions);
+
+    const content = document.createElement("div");
+    content.className = "selected-session-content";
+    if (!session.valid) {
+      const warning = document.createElement("div");
+      warning.className = "subscription-edit-warning";
+      warning.textContent = "这条规则的配置格式有误，无法安全保存。请先在插件配置中修复。";
+      const repair = document.createElement("button");
+      repair.type = "button";
+      repair.className = "secondary";
+      repair.textContent = "打开配置修复";
+      repair.addEventListener("click", () => openSubscriptionSettings().catch((error) => notify(error.message, "error")));
+      warning.append(repair);
+      content.append(warning);
+    }
+
+    const preferences = document.createElement("form");
+    preferences.className = "session-preferences-form";
+    preferences.id = "session-preferences-form";
+    const labelField = document.createElement("label");
+    labelField.textContent = "会话备注";
+    const labelInput = document.createElement("input");
+    labelInput.name = "label";
+    labelInput.maxLength = 80;
+    labelInput.value = entry.label || "";
+    labelInput.placeholder = "给这个群聊起个容易认的名字";
+    labelInput.disabled = !canWrite;
+    labelField.append(labelInput);
+    const freeField = document.createElement("label");
+    freeField.textContent = "免费游戏通知";
+    const freeSelect = document.createElement("select");
+    freeSelect.name = "free_games_mode";
+    [["inherit", "继承全局"], ["on", "开启"], ["off", "关闭"]].forEach(([value, text]) => freeSelect.add(new Option(text, value)));
+    freeSelect.value = entry.free_games_mode || "inherit";
+    freeSelect.disabled = !canWrite;
+    const freeHint = document.createElement("small");
+    freeHint.className = "session-setting-hint";
+    freeHint.textContent = "全局开关关闭时，本会话也不会收到免费游戏。";
+    freeField.append(freeSelect, freeHint);
+    const modeField = document.createElement("label");
+    modeField.textContent = "消息格式";
+    const modeSelect = document.createElement("select");
+    modeSelect.name = "message_mode";
+    [["inherit", "继承全局"], ["card", "图片卡片"], ["text", "文字"]].forEach(([value, text]) => modeSelect.add(new Option(text, value)));
+    modeSelect.value = entry.message_mode || "inherit";
+    modeSelect.disabled = !canWrite;
+    modeField.append(modeSelect);
+    const savePreferences = document.createElement("button");
+    savePreferences.type = "submit";
+    savePreferences.className = "secondary";
+    savePreferences.textContent = "保存会话设置";
+    savePreferences.disabled = !canWrite;
+    preferences.append(labelField, freeField, modeField, savePreferences);
+    preferences.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const next = copySubscriptionEntries(subscriptionEntries());
+      next[entryIndex].label = labelInput.value.trim();
+      next[entryIndex].free_games_mode = freeSelect.value;
+      next[entryIndex].message_mode = modeSelect.value;
+      await writeSubscriptionEntries(next, "会话设置已保存。");
+    });
+    content.append(preferences);
+
+    const section = document.createElement("section");
+    section.className = "session-subscriptions";
+    const sectionHeader = document.createElement("div");
+    sectionHeader.className = "session-subscriptions-heading";
+    const sectionCopy = document.createElement("div");
+    const sectionTitle = document.createElement("h3");
+    sectionTitle.textContent = "订阅内容";
+    const sectionHint = document.createElement("p");
+    sectionHint.textContent = "直接在这里添加、移除这个会话关注的游戏和创意工坊项目。";
+    sectionCopy.append(sectionTitle, sectionHint);
+    const tabs = document.createElement("div");
+    tabs.className = "subscription-content-tabs";
+    [["games", "游戏公告", entry.steam_appids?.length || 0], ["workshop", "创意工坊", entry.workshop_item_ids?.length || 0]].forEach(([key, label, count]) => {
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = `subscription-content-tab${state.subscriptionTab === key ? " active" : ""}`;
+      tab.setAttribute("aria-pressed", String(state.subscriptionTab === key));
+      tab.textContent = `${label} ${count}`;
+      tab.addEventListener("click", () => {
+        state.subscriptionTab = key;
+        renderSelectedSession(session);
+      });
+      tabs.append(tab);
+    });
+    sectionHeader.append(sectionCopy, tabs);
+
+    const kind = state.subscriptionTab === "workshop" ? "workshop" : "games";
+    const field = kind === "games" ? "steam_appids" : "workshop_item_ids";
+    const ids = Array.isArray(entry[field]) ? entry[field] : [];
+    const addForm = document.createElement("form");
+    addForm.className = "subscription-add-form";
+    addForm.id = "subscription-add-form";
+    const idInput = document.createElement("input");
+    idInput.name = "steam_id";
+    idInput.required = true;
+    idInput.maxLength = 2048;
+    idInput.placeholder = kind === "games" ? "粘贴 AppID 或 Steam 商店链接" : "粘贴项目 ID 或 Steam 社区链接";
+    idInput.setAttribute("aria-label", kind === "games" ? "要添加的游戏 AppID 或链接" : "要添加的创意工坊 ID 或链接");
+    idInput.disabled = !canWrite;
+    const addButton = document.createElement("button");
+    addButton.type = "submit";
+    addButton.className = "primary";
+    addButton.textContent = "添加订阅";
+    addButton.disabled = !canWrite;
+    addForm.append(idInput, addButton);
+    addForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const value = idInput.value.trim();
+      if (!value) return;
+      const next = copySubscriptionEntries(subscriptionEntries());
+      next[entryIndex][field] = [...(next[entryIndex][field] || []), value];
+      const saved = await writeSubscriptionEntries(next, kind === "games" ? "游戏已加入此会话。" : "创意工坊项目已加入此会话。");
+      if (saved) state.subscriptionTab = kind;
+    });
+
+    const list = document.createElement("div");
+    list.className = "subscription-entry-list";
+    if (!ids.length) {
+      const empty = document.createElement("p");
+      empty.className = "subscription-list-empty";
+      empty.textContent = kind === "games" ? "这个会话还没有订阅游戏。" : "这个会话还没有订阅创意工坊项目。";
+      list.append(empty);
+    } else {
+      ids.forEach((rawId) => {
+        const id = String(rawId);
+        const row = document.createElement("div");
+        row.className = "subscription-entry-row";
+        const mark = document.createElement("span");
+        mark.className = `entry-mark ${kind === "workshop" ? "workshop" : "game"}`;
+        mark.textContent = kind === "games" ? "S" : "W";
+        const info = document.createElement("div");
+        info.className = "subscription-entry-info";
+        const title = document.createElement("strong");
+        title.textContent = kind === "games" ? (state.gameNames[id] || `Steam 游戏 ${id}`) : `创意工坊项目 ${id}`;
+        const meta = document.createElement("span");
+        meta.textContent = kind === "games" ? `AppID ${id}` : `项目 ID ${id}`;
+        const link = document.createElement("a");
+        link.href = kind === "games"
+          ? `https://store.steampowered.com/app/${encodeURIComponent(id)}/`
+          : `https://steamcommunity.com/sharedfiles/filedetails/?id=${encodeURIComponent(id)}`;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = "查看 Steam ↗";
+        info.append(title, meta, link);
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "danger-text-button";
+        remove.textContent = "移除";
+        remove.disabled = !canWrite;
+        remove.addEventListener("click", () => {
+          const next = copySubscriptionEntries(subscriptionEntries());
+          next[entryIndex][field] = next[entryIndex][field].filter((item) => String(item) !== id);
+          writeSubscriptionEntries(next, kind === "games" ? "游戏订阅已移除。" : "创意工坊订阅已移除。");
+        });
+        row.append(mark, info, remove);
+        list.append(row);
+      });
+    }
+    section.append(sectionHeader, addForm, list);
+    content.append(section);
+    card.append(header, content);
+    host.append(card);
+  }
+
+  function renderSubscriptionManager(data) {
+    if (!data) return;
+    const sessions = (data.sessions || []).map((summary, fallbackIndex) => {
+      const entryIndex = Number.isInteger(summary.entry_index) ? summary.entry_index : fallbackIndex;
+      return { ...summary, entry_index: entryIndex, entry: subscriptionEntries()[entryIndex] || {} };
+    });
+    const groupCount = sessions.filter(({ conversation_type }) => conversation_type === "group").length;
+    const pausedCount = sessions.filter(({ enabled }) => enabled === false).length;
+    const invalidCount = sessions.filter(({ valid }) => !valid).length;
+    const stats = [
+      ["订阅会话", sessions.length, "群聊和其他会话"],
+      ["群聊", groupCount, "默认优先显示"],
+      ["已暂停", pausedCount, "规则保留，可随时恢复"],
+      ["需检查", invalidCount, "配置格式异常"],
+    ];
+    byId("subscription-stats").replaceChildren(...stats.map(([label, value, hint]) => {
+      const item = document.createElement("div");
+      item.className = "subscription-stat";
+      const title = document.createElement("small");
+      title.textContent = label;
+      const number = document.createElement("strong");
+      number.textContent = String(value);
+      const detail = document.createElement("span");
+      detail.textContent = hint;
+      item.append(title, number, detail);
+      return item;
+    }));
+
+    const filter = state.subscriptionFilters;
+    const platformSelect = byId("subscription-platform");
+    const platformNames = [...new Set(sessions.map(({ platform }) => platform || "unknown"))]
+      .sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }));
+    const previousPlatform = filter.platform;
+    platformSelect.replaceChildren(new Option("全部平台", "all"));
+    platformNames.forEach((platform) => platformSelect.add(new Option(platform === "unknown" ? "未知平台" : platform, platform)));
+    filter.platform = platformNames.includes(previousPlatform) ? previousPlatform : "all";
+    platformSelect.value = filter.platform;
+    byId("subscription-query").value = filter.query;
+    document.querySelectorAll("[data-conversation-filter]").forEach((button) => {
+      button.classList.toggle("active", button.dataset.conversationFilter === filter.type);
+      button.setAttribute("aria-pressed", String(button.dataset.conversationFilter === filter.type));
+    });
+    byId("subscription-status").value = filter.status;
+
+    const query = filter.query.trim().toLocaleLowerCase();
+    const filtered = sessions.filter((session) => {
+      const type = session.conversation_type || "other";
+      const status = !session.valid ? "invalid" : session.enabled ? "enabled" : "paused";
+      const searchable = [session.label, session.platform, session.conversation_label, session.target,
+        status === "enabled" ? "已启用 未暂停" : status === "paused" ? "已暂停" : "需检查 配置待检查"]
+        .join(" ").toLocaleLowerCase();
+      return (!query || searchable.includes(query))
+        && (filter.platform === "all" || (session.platform || "unknown") === filter.platform)
+        && (filter.type === "all" || type === filter.type)
+        && (filter.status === "all" || status === filter.status);
+    });
+    const typeOrder = { group: 0, private: 1, other: 2 };
+    filtered.sort((a, b) => (typeOrder[a.conversation_type] ?? 2) - (typeOrder[b.conversation_type] ?? 2)
+      || String(a.platform || "").localeCompare(String(b.platform || ""), "zh-CN", { numeric: true })
+      || String(a.label || a.target).localeCompare(String(b.label || b.target), "zh-CN"));
+    byId("subscription-result-count").textContent = `匹配 ${filtered.length} / ${sessions.length} 个会话`;
+    const select = byId("subscription-session-select");
+    select.replaceChildren();
+    filtered.forEach((session) => {
+      const status = !session.valid ? "需检查" : session.enabled ? "已启用" : "已暂停";
+      const title = session.label || `${session.conversation_label || "会话"} · ${session.target}`;
+      select.add(new Option(`${title}　·　${session.platform || "未知平台"}　·　${status}`, String(session.entry_index)));
+    });
+    const selected = filtered.some(({ entry_index }) => entry_index === state.selectedSessionIndex)
+      ? filtered.find(({ entry_index }) => entry_index === state.selectedSessionIndex)
+      : filtered[0];
+    state.selectedSessionIndex = selected ? selected.entry_index : null;
+    if (selected) select.value = String(selected.entry_index);
+    select.disabled = !filtered.length;
+    byId("subscription-session-hint").textContent = filtered.length ? "列表只展示脱敏后的会话标识。" : "没有符合筛选条件的会话。";
+
+    const scope = byId("subscription-scope");
+    scope.replaceChildren();
+    const scopeCopy = document.createElement("div");
+    scopeCopy.className = "subscription-scope-copy";
+    const scopeTitle = document.createElement("strong");
+    scopeTitle.textContent = data.uses_global ? "当前推送使用全局设置" : "当前推送按会话规则发送";
+    const scopeDescription = document.createElement("p");
+    scopeDescription.textContent = data.uses_global
+      ? "还没有单独的会话规则；添加目标后，可分别管理每个群聊的关注内容。"
+      : "配置了会话规则后，推送只发给列表中的目标；每个目标使用自己的订阅清单。";
+    scopeCopy.append(scopeTitle, scopeDescription);
+    const scopeButton = document.createElement("button");
+    scopeButton.type = "button";
+    scopeButton.className = "secondary";
+    scopeButton.textContent = "全局设置";
+    scopeButton.addEventListener("click", () => setPage("settings"));
+    scope.append(scopeCopy, scopeButton);
+    renderSelectedSession(selected || null);
   }
 
   function renderDashboard(data) {
@@ -91,9 +537,9 @@
           : "正在监控 Steam 动态";
 
     const metrics = [
-      { title: "游戏订阅", value: data.global.game_count, detail: "全局默认来源", code: "01", tone: "blue" },
+      { title: "游戏订阅", value: data.global.game_count, detail: data.uses_global ? "全局推送使用" : "全局配置清单", code: "01", tone: "blue" },
       { title: "工坊订阅", value: data.global.workshop_count, detail: data.global.workshop_enabled ? "监控已开启" : "监控已关闭", code: "02", tone: "violet" },
-      { title: "会话规则", value: data.session_count, detail: `${data.enabled_session_count} 个规则正在运行`, code: "03", tone: "green" },
+      { title: "会话规则", value: data.session_count, detail: `${data.enabled_session_count} 个规则未暂停`, code: "03", tone: "green" },
       { title: "免费活动", value: data.global.free_games_enabled ? "开启" : "关闭", detail: `网络模式 · ${data.global.proxy_mode || "system"}`, code: "04", tone: "orange" },
     ];
     byId("metric-grid").replaceChildren(...metrics.map(({ title, value, detail, code, tone }) => {
@@ -127,120 +573,12 @@
       return card;
     }));
 
-    const overview = byId("subscription-overview");
-    overview.replaceChildren();
-    const scopeCard = document.createElement("article");
-    scopeCard.className = "scope-card";
-    const scopeCopy = document.createElement("div");
-    scopeCopy.className = "scope-copy";
-    const scopeKicker = document.createElement("span");
-    scopeKicker.className = "scope-kicker";
-    scopeKicker.textContent = data.uses_global ? "全局推送" : "会话推送";
-    const scopeTitle = document.createElement("strong");
-    scopeTitle.textContent = data.uses_global ? "全局订阅正在生效" : "按会话独立分发";
-    const scopeDescription = document.createElement("p");
-    scopeDescription.textContent = data.uses_global
-      ? "尚未配置分会话规则，所有推送目标使用统一的全局订阅。"
-      : "已配置分会话规则；每个目标根据自己的订阅卡片接收动态。";
-    scopeCopy.append(scopeKicker, scopeTitle, scopeDescription);
-    const scopeStats = document.createElement("div");
-    scopeStats.className = "scope-stats";
-    [
-      ["游戏", data.global.game_count, "项全局默认"],
-      ["工坊", data.global.workshop_count, data.global.workshop_enabled ? "监控开启" : "监控关闭"],
-    ].forEach(([label, count, detail]) => {
-      const stat = document.createElement("div");
-      stat.className = "scope-stat";
-      const statLabel = document.createElement("small");
-      statLabel.textContent = label;
-      const statCount = document.createElement("strong");
-      statCount.textContent = String(count);
-      const statDetail = document.createElement("span");
-      statDetail.textContent = detail;
-      stat.append(statLabel, statCount, statDetail);
-      scopeStats.append(stat);
-    });
-    scopeCard.append(scopeCopy, scopeStats);
-    overview.append(scopeCard);
-
-    byId("session-summary").textContent = `${data.session_count} 个会话 · ${data.enabled_session_count} 个启用`;
     const sessions = data.sessions || [];
-    const query = state.sessionQuery.trim().toLocaleLowerCase();
-    const filteredSessions = sessions
-      .map((session, index) => ({ session, index }))
-      .filter(({ session }) => !query || [session.label, session.target, session.enabled ? "运行中" : "已暂停"]
-        .some((value) => String(value || "").toLocaleLowerCase().includes(query)));
-    byId("sessions").replaceChildren(...filteredSessions.map(({ session, index }) => {
-      const card = document.createElement("details");
-      card.className = `session-card${session.enabled ? " session-enabled" : " session-paused"}`;
-      const summary = document.createElement("summary");
-      const identity = document.createElement("span");
-      identity.className = "session-identity";
-      const avatar = document.createElement("span");
-      avatar.className = "session-avatar";
-      avatar.textContent = String(index + 1).padStart(2, "0");
-      const name = document.createElement("strong");
-      name.textContent = session.label || session.target;
-      identity.append(avatar, name);
-      const stateText = document.createElement("span");
-      stateText.className = session.enabled ? "tag good session-state" : "tag session-state";
-      stateText.textContent = session.enabled ? "运行中" : "已暂停";
-      summary.append(identity, stateText);
-      const details = document.createElement("div");
-      details.className = "session-details";
-      const rows = [
-        ["目标", session.target, "target"],
-        ["游戏", `${session.game_count} 项`, "games"],
-        ["创意工坊", `${session.workshop_count} 项`, "workshop"],
-        ["免费领取", { inherit: "继承全局", on: "开启", off: "关闭" }[session.free_games_mode] || session.free_games_mode, "free"],
-        ["消息模式", { inherit: "继承全局", card: "图片卡片", text: "文字" }[session.message_mode] || session.message_mode, "mode"],
-      ];
-      rows.forEach(([label, value, kind]) => {
-        const row = document.createElement("div");
-        row.className = `session-detail session-detail-${kind}`;
-        const rowLabel = document.createElement("small");
-        rowLabel.textContent = label;
-        const rowValue = document.createElement("strong");
-        rowValue.textContent = value;
-        row.append(rowLabel, rowValue);
-        details.append(row);
-      });
-      if (!session.valid) {
-        const warning = document.createElement("span");
-        warning.className = "tag warn";
-        warning.textContent = "配置待检查";
-        details.append(warning);
-      }
-      const actions = document.createElement("div");
-      actions.className = "session-card-actions";
-      const edit = document.createElement("button");
-      edit.type = "button";
-      edit.className = "secondary session-edit-button";
-      edit.textContent = "编辑订阅";
-      edit.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        openSessionEditor(index);
-      });
-      actions.append(edit);
-      card.append(summary, details, actions);
-      return card;
-    }));
-    if (!sessions.length || !filteredSessions.length) {
-      const empty = document.createElement("p");
-      empty.className = "session-empty";
-      const mark = document.createElement("span");
-      mark.className = "empty-mark";
-      mark.textContent = sessions.length ? "⌕" : "◎";
-      const copy = document.createElement("span");
-      const title = document.createElement("strong");
-      title.textContent = sessions.length ? "没有找到匹配的会话" : "当前由全局配置统一管理";
-      const hint = document.createElement("small");
-      hint.textContent = sessions.length ? "试试其他备注或平台名称。" : "需要为不同群聊设置不同订阅时，可添加会话规则。";
-      copy.append(title, hint);
-      empty.append(mark, copy);
-      byId("sessions").append(empty);
-    }
+    const groupCount = sessions.filter((session) => session.conversation_type === "group").length;
+    byId("overview-subscription-copy").textContent = data.uses_global
+      ? "目前没有独立会话规则，自动推送使用插件配置中的全局设置。"
+      : `已添加 ${sessions.length} 个会话规则，其中 ${groupCount} 个群聊；可按群聊、平台和状态快速筛选。`;
+    renderSubscriptionManager(data);
 
     const calendar = data.calendar || [];
     const recordedDays = calendar.filter((day) => day.status !== "unknown").length;
@@ -577,6 +915,7 @@
       state.clearSecrets = new Set();
       state.secretDraft = new Map();
       renderSettings(await get("/settings"));
+      if (state.dashboard) renderSubscriptionManager(state.dashboard);
     } catch (error) {
       notify(`配置加载失败（/settings）：${error.message}`, "error");
       return;
@@ -604,6 +943,8 @@
 
   async function loadGames() {
     const data = await get("/games");
+    state.gameNames = Object.fromEntries((data.items || []).map((game) => [String(game.appid), String(game.name || "")]));
+    if (state.dashboard) renderSubscriptionManager(state.dashboard);
     const host = byId("games-list");
     host.replaceChildren();
     (data.items || []).forEach((game) => {
@@ -723,10 +1064,61 @@
     : null;
 
   document.querySelectorAll(".nav-item").forEach((button) => button.addEventListener("click", () => setPage(button.dataset.page)));
-  document.querySelectorAll("[data-open-settings]").forEach((button) => button.addEventListener("click", () => setPage("settings")));
-  byId("session-search").addEventListener("input", (event) => {
-    state.sessionQuery = event.currentTarget.value || "";
-    if (state.dashboard) renderDashboard(state.dashboard);
+  document.querySelectorAll("[data-open-page]").forEach((button) => button.addEventListener("click", () => setPage(button.dataset.openPage)));
+  byId("sidebar-toggle").addEventListener("click", () => {
+    const collapsed = !document.body.classList.contains("sidebar-collapsed");
+    setSidebarCollapsed(collapsed);
+    try { window.localStorage.setItem("aliceSteamSidebarCollapsed", collapsed ? "1" : "0"); } catch (_) { /* Storage may be unavailable in embedded views. */ }
+  });
+  try { setSidebarCollapsed(window.localStorage.getItem("aliceSteamSidebarCollapsed") === "1"); } catch (_) { setSidebarCollapsed(false); }
+  byId("subscription-query").addEventListener("input", (event) => {
+    state.subscriptionFilters.query = event.currentTarget.value || "";
+    if (state.dashboard) renderSubscriptionManager(state.dashboard);
+  });
+  document.querySelectorAll("[data-conversation-filter]").forEach((button) => button.addEventListener("click", () => {
+    state.subscriptionFilters.type = button.dataset.conversationFilter;
+    if (state.dashboard) renderSubscriptionManager(state.dashboard);
+  }));
+  ["subscription-platform", "subscription-status"].forEach((id) => {
+    byId(id).addEventListener("change", (event) => {
+      const key = id.replace("subscription-", "");
+      state.subscriptionFilters[key] = event.currentTarget.value;
+      if (state.dashboard) renderSubscriptionManager(state.dashboard);
+    });
+  });
+  byId("subscription-session-select").addEventListener("change", (event) => {
+    const index = Number(event.currentTarget.value);
+    state.selectedSessionIndex = Number.isInteger(index) ? index : null;
+    const summary = (state.dashboard?.sessions || []).find((item, fallbackIndex) =>
+      (Number.isInteger(item.entry_index) ? item.entry_index : fallbackIndex) === state.selectedSessionIndex);
+    if (summary) renderSelectedSession({ ...summary, entry_index: state.selectedSessionIndex, entry: subscriptionEntries()[state.selectedSessionIndex] || {} });
+  });
+  byId("add-session").addEventListener("click", () => byId("add-session-dialog").showModal());
+  byId("add-session-dialog").querySelectorAll("[data-close-dialog]").forEach((button) => button.addEventListener("click", () => byId("add-session-dialog").close()));
+  byId("add-session-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const formNode = event.currentTarget;
+    const form = new FormData(formNode);
+    const umo = String(form.get("umo") || "").trim();
+    if (!umo) return;
+    const next = copySubscriptionEntries(subscriptionEntries());
+    next.push({
+      __template_key: "session",
+      label: String(form.get("label") || "").trim(),
+      umo,
+      enabled: true,
+      steam_appids: [],
+      workshop_item_ids: [],
+      free_games_mode: "inherit",
+      message_mode: "inherit",
+      baseline_token: "",
+    });
+    state.subscriptionFilters = { query: "", platform: "all", type: "all", status: "all" };
+    const saved = await writeSubscriptionEntries(next, "会话已添加，可以直接管理订阅内容。", next.length - 1);
+    if (saved) {
+      formNode.reset();
+      byId("add-session-dialog").close();
+    }
   });
   byId("save-settings").addEventListener("click", saveSettings);
   byId("reload-settings").addEventListener("click", () => {
