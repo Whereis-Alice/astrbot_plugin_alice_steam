@@ -423,7 +423,7 @@ class AliceSteamWebUI:
                 "workshop_timeout_sec": (1, 120),
                 "game_query_concurrency": (1, 16),
                 "appdetails_retry_attempts": (1, 5),
-                "llm_timeout_sec": (5, 30),
+                "llm_timeout_sec": (5, 300),
                 "llm_input_max_chars": (1000, 20000),
                 "llm_round_timeout_sec": (30, 300),
                 "content_max_chars": (100, 10000),

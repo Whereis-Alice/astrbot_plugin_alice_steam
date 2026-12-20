@@ -232,9 +232,14 @@ class SubscriptionPollingMixin:
             if workshop_pending:
                 signature = ("workshop", tuple(i.gid for i in workshop_pending))
                 if signature not in section_cache:
-                    section_cache[signature] = await self._build_workshop_sections(
-                        workshop_pending
-                    )
+                    try:
+                        section_cache[signature] = await self._build_workshop_sections(
+                            workshop_pending, llm_deadline=deadline
+                        )
+                    except TypeError:
+                        section_cache[signature] = await self._build_workshop_sections(
+                            workshop_pending
+                        )
                 add_batch(profile, "workshop", section_cache[signature], workshop_ack)
 
             errors = [

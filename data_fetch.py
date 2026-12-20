@@ -1285,7 +1285,12 @@ class DataFetchMixin:
         updates.sort(key=lambda x: x.date, reverse=True)
         return updates, state_updates
 
-    async def _build_workshop_sections(self, items: list[NewsItem]) -> list[AppSection]:
+    async def _build_workshop_sections(
+        self,
+        items: list[NewsItem],
+        umo: str | None = None,
+        llm_deadline: float | None = None,
+    ) -> list[AppSection]:
         if not items:
             return []
         grouped: dict[str, list[NewsItem]] = {}
@@ -1303,7 +1308,36 @@ class DataFetchMixin:
             key=lambda aid: max((it.date for it in grouped.get(aid, []) if it.date), default=0),
             reverse=True,
         )
-        sections: list[AppSection] = []
+
+        mode = str(self._cfg("content_process_mode", "plugin")).lower().strip()
+        if mode == "llm" and hasattr(self, "_build_sections_llm"):
+            try:
+                llm_sections = await self._build_sections_llm(
+                    order,
+                    grouped,
+                    umo,
+                    llm_deadline,
+                )
+            except Exception as exc:
+                self._log_warn("llm", "workshop llm summarization failed", error=exc)
+                llm_sections = None
+            if llm_sections is not None:
+                sections: list[AppSection] = []
+                for sec in llm_sections:
+                    aid = str(sec.appid)
+                    title = app_names.get(aid, "未知游戏") if aid != "unknown" else "未知游戏"
+                    sections.append(
+                        AppSection(
+                            appid=f"workshop:{aid}",
+                            title=title,
+                            updates=sec.updates,
+                            llm_fallback=sec.llm_fallback,
+                            query_error=sec.query_error,
+                        )
+                    )
+                return sections
+
+        sections = []
         for aid in order:
             title = app_names.get(aid, "未知游戏") if aid != "unknown" else "未知游戏"
             sections.append(

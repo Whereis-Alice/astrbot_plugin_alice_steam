@@ -1344,7 +1344,9 @@ class AliceSteamMonitor(
             if merged_game_sections:
                 payload_batches.append(("game", merged_game_sections))
         if workshop_enabled:
-            workshop_sections = await self._build_workshop_sections(workshop_updates)
+            workshop_sections = await self._build_workshop_sections(
+                workshop_updates, umo=umo
+            )
             if workshop_sections:
                 payload_batches.append(("workshop", workshop_sections))
 
