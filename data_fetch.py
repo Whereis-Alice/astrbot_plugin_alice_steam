@@ -1311,10 +1311,12 @@ class DataFetchMixin:
 
         mode = str(self._cfg("content_process_mode", "plugin")).lower().strip()
         if mode == "llm" and hasattr(self, "_build_sections_llm"):
+            ws_order = [f"workshop:{aid}" for aid in order]
+            ws_grouped = {f"workshop:{aid}": grouped[aid] for aid in order}
             try:
                 llm_sections = await self._build_sections_llm(
-                    order,
-                    grouped,
+                    ws_order,
+                    ws_grouped,
                     umo,
                     llm_deadline,
                 )
@@ -1324,7 +1326,7 @@ class DataFetchMixin:
             if llm_sections is not None:
                 sections: list[AppSection] = []
                 for sec in llm_sections:
-                    aid = str(sec.appid)
+                    aid = str(sec.appid).removeprefix("workshop:")
                     title = app_names.get(aid, "未知游戏") if aid != "unknown" else "未知游戏"
                     sections.append(
                         AppSection(

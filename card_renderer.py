@@ -249,16 +249,20 @@ class CardRendererMixin:
                     )
                     continue
                 translated_title, translated_contents = parsed_item
-                if self._title_contains_han_characters(item.title):
+                if not translated_title:
+                    translated_title = item.title
+                elif self._title_contains_han_characters(item.title):
                     translated_title = item.title
                 elif not self._title_contains_han_characters(translated_title):
-                    processed.append(
-                        replace(
-                            item,
-                            llm_notice="LLM 标题翻译异常，以下为原文",
+                    if not str(appid).startswith("workshop:"):
+                        processed.append(
+                            replace(
+                                item,
+                                llm_notice="LLM 标题翻译异常，以下为原文",
+                            )
                         )
-                    )
-                    continue
+                        continue
+                    translated_title = item.title
                 processed.append(
                     replace(
                         item,

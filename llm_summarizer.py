@@ -397,7 +397,10 @@ class LlmSummarizerMixin:
             if not item_id:
                 continue
             if item_id not in expected_ids:
-                return None
+                if len(expected_ids) == 1 and len(payload["items"]) == 1:
+                    item_id = next(iter(expected_ids))
+                else:
+                    return None
             if item_id in seen_ids:
                 invalid_ids.add(item_id)
                 parsed.pop(item_id, None)
@@ -410,7 +413,7 @@ class LlmSummarizerMixin:
                 continue
             title = title.strip()
             contents = contents.strip()
-            if not title or not contents:
+            if not contents:
                 invalid_ids.add(item_id)
                 continue
             parsed[item_id] = (title, contents)
