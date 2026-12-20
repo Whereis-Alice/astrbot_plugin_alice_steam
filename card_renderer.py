@@ -157,6 +157,11 @@ class CardRendererMixin:
                     "content": raw_input,
                 },
             )
+            input_block = (
+                ""
+                if "{content}" in template
+                else f"\n\n待处理公告数据（JSON 数组）：\n{raw_input}"
+            )
             prompt = (
                 f"{prompt.rstrip()}\n\n"
                 "请忽略上方模板中与输出格式冲突的要求。输入是 JSON 数组，每条按 [公告 id, 原标题, 原正文] 排列。\n"
@@ -165,6 +170,7 @@ class CardRendererMixin:
                 "其他标题翻译成简体中文。content 遵循前述语言要求。\n"
                 "严格只输出以下 JSON，不要 Markdown 围栏或额外文字：\n"
                 '{"items":[{"id":"原 id","title":"处理后的标题","content":"处理后的正文"}]}'
+                f"{input_block}"
             )
             remaining = deadline - time.monotonic()
             if remaining <= 0:
