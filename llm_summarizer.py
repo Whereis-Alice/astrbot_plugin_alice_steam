@@ -258,6 +258,15 @@ class LlmSummarizerMixin:
             parsed = self._parse_llm_news_batch(text, expected_ids) if text else None
             if parsed is not None and set(parsed) == expected_ids:
                 self._save_llm_cache_result(cache_key, text)
+            elif text:
+                self._log_warn(
+                    "llm",
+                    "batch parse mismatch",
+                    provider_id=provider_id,
+                    expected=len(expected_ids),
+                    parsed=0 if parsed is None else len(parsed),
+                    preview=text[:240].replace("\n", "\\n"),
+                )
             return text
         finally:
             if self._llm_inflight.get(cache_key) is task:
@@ -373,6 +382,14 @@ class LlmSummarizerMixin:
         return "", body
 
     @staticmethod
+    def _extract_json_object_text(normalized: str) -> str:
+        start = normalized.find("{")
+        end = normalized.rfind("}")
+        if start != -1 and end > start:
+            return normalized[start : end + 1]
+        return normalized
+
+    @staticmethod
     def _parse_llm_news_batch(
         text: str,
         expected_ids: set[str],
@@ -380,24 +397,40 @@ class LlmSummarizerMixin:
         normalized = LlmSummarizerMixin._normalize_llm_news_response(text)
         if not normalized:
             return None
-        try:
-            payload = json.loads(normalized)
-        except (TypeError, ValueError):
+        payload = None
+        for candidate in (
+            normalized,
+            LlmSummarizerMixin._extract_json_object_text(normalized),
+        ):
+            try:
+                payload = json.loads(candidate)
+                break
+            except (TypeError, ValueError):
+                payload = None
+        if payload is None:
             return None
-        if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+        if isinstance(payload, dict) and isinstance(payload.get("items"), list):
+            records = payload["items"]
+        elif isinstance(payload, list):
+            records = payload
+        elif isinstance(payload, dict) and ("content" in payload or "title" in payload):
+            records = [payload]
+        else:
             return None
 
         parsed: dict[str, tuple[str, str]] = {}
         seen_ids: set[str] = set()
         invalid_ids: set[str] = set()
-        for record in payload["items"]:
+        for record in records:
             if not isinstance(record, dict):
                 continue
             item_id = str(record.get("id", "")).strip()
+            if not item_id and len(expected_ids) == 1 and len(records) == 1:
+                item_id = next(iter(expected_ids))
             if not item_id:
                 continue
             if item_id not in expected_ids:
-                if len(expected_ids) == 1 and len(payload["items"]) == 1:
+                if len(expected_ids) == 1 and len(records) == 1:
                     item_id = next(iter(expected_ids))
                 else:
                     return None
@@ -406,8 +439,10 @@ class LlmSummarizerMixin:
                 parsed.pop(item_id, None)
                 continue
             seen_ids.add(item_id)
-            title = record.get("title")
+            title = record.get("title", "")
             contents = record.get("content")
+            if contents is None:
+                contents = record.get("contents")
             if not isinstance(title, str) or not isinstance(contents, str):
                 invalid_ids.add(item_id)
                 continue
