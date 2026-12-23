@@ -18,13 +18,22 @@ class LlmSummarizerMixin:
         provider_id = str(self._cfg("llm_provider_id", "")).strip()
         if provider_id:
             return provider_id
-        if umo:
+        try:
+            provider_id = await self.context.get_current_chat_provider_id(umo=umo or "")
+            if provider_id:
+                return str(provider_id)
+        except Exception as exc:
+            self._debug(f"get current chat provider failed: {exc}")
+        get_using = getattr(self.context, "get_using_provider", None)
+        if callable(get_using):
             try:
-                provider_id = await self.context.get_current_chat_provider_id(umo=umo)
-                if provider_id:
-                    return str(provider_id)
+                using = get_using(umo=umo) if umo else get_using()
+                meta = using.meta() if using is not None and callable(getattr(using, "meta", None)) else None
+                pid = getattr(meta, "id", None)
+                if pid:
+                    return str(pid)
             except Exception as exc:
-                self._debug(f"get current chat provider failed: {exc}")
+                self._debug(f"get using provider failed: {exc}")
         try:
             providers = self.context.get_all_providers() or []
         except Exception as exc:
