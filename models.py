@@ -10,6 +10,7 @@ PLUGIN_ID = "astrbot_plugin_alice_steam"
 STEAM_NEWS_API = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
 STEAM_NEWS_FEED_API = "https://store.steampowered.com/feeds/news/app/{appid}/"
 FREE_GAMES_API = "https://www.gamerpower.com/api/giveaways?platform=steam&type=game"
+EPIC_FREE_GAMES_API = "https://store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPromotions?locale=zh-CN&country=CN&allowCountries=CN"
 STEAM_WORKSHOP_DETAILS_API = "/ISteamRemoteStorage/GetPublishedFileDetails/v1/"
 STEAM_IMAGE_DOMAINS = {
     "steamcommunity.com",
@@ -18,6 +19,8 @@ STEAM_IMAGE_DOMAINS = {
     "steamusercontent.com",
     "akamaihd.net",
     "steamgriddb.com",
+    "epicgames.com",
+    "unrealengine.com",
 }
 MAX_NEWS_IMAGE_BYTES = 4_000_000
 MAX_NEWS_IMAGE_PIXELS = 3_500_000

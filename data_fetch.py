@@ -33,6 +33,7 @@ def _pil_image():
 PilImage = _PilImageModule
 
 from .models import (
+    EPIC_FREE_GAMES_API,
     FREE_GAMES_API,
     MAX_NEWS_IMAGE_BYTES,
     MAX_NEWS_IMAGE_CACHE_FILES,
@@ -667,7 +668,166 @@ class DataFetchMixin:
         self._log_debug("fetch", "news fetched", appid=appid, source=source, total=len(items))
         return items
 
-    async def _fetch_free_game_items(self) -> list[NewsItem] | None:
+    def _epic_free_games_enabled(self) -> bool:
+        return self._free_games_enabled() and bool(self._cfg("epic_free_games_enable", True))
+
+    @staticmethod
+    def _parse_iso_ts(raw: Any) -> int:
+        text = str(raw or "").strip()
+        if not text:
+            return 0
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return int(dt.timestamp())
+        except Exception:
+            return 0
+
+    def _epic_element_to_news(self, element: dict[str, Any], now_ts: int) -> NewsItem | None:
+        promotions = element.get("promotions")
+        if not isinstance(promotions, dict):
+            return None
+        groups = promotions.get("promotionalOffers")
+        if not isinstance(groups, list):
+            return None
+
+        active_offer: dict[str, Any] | None = None
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            offers = group.get("promotionalOffers")
+            if not isinstance(offers, list):
+                continue
+            for offer in offers:
+                if not isinstance(offer, dict):
+                    continue
+                discount = offer.get("discountSetting") or {}
+                if discount.get("discountPercentage") != 0:
+                    continue
+                start_ts = self._parse_iso_ts(offer.get("startDate"))
+                end_ts = self._parse_iso_ts(offer.get("endDate"))
+                if start_ts and start_ts > now_ts:
+                    continue
+                if end_ts and end_ts <= now_ts:
+                    continue
+                active_offer = offer
+                break
+            if active_offer is not None:
+                break
+
+        if active_offer is None:
+            return None
+
+        title = str(element.get("title") or "").strip()
+        if not title or "mystery game" in title.lower():
+            return None
+
+        item_id = str(element.get("id") or "").strip() or hashlib.sha1(title.encode("utf-8")).hexdigest()[:12]
+        start_ts = self._parse_iso_ts(active_offer.get("startDate")) or now_ts
+        end_ts = self._parse_iso_ts(active_offer.get("endDate"))
+
+        slug = ""
+        offer_mappings = element.get("offerMappings")
+        if isinstance(offer_mappings, list):
+            for mapping in offer_mappings:
+                if isinstance(mapping, dict) and mapping.get("pageSlug"):
+                    slug = str(mapping["pageSlug"]).strip()
+                    break
+        if not slug:
+            catalog_ns = element.get("catalogNs") or {}
+            if isinstance(catalog_ns, dict) and isinstance(catalog_ns.get("mappings"), list):
+                for mapping in catalog_ns["mappings"]:
+                    if isinstance(mapping, dict) and mapping.get("pageSlug"):
+                        slug = str(mapping["pageSlug"]).strip()
+                        break
+        if not slug:
+            slug = str(element.get("productSlug") or element.get("urlSlug") or "").strip()
+        slug = slug.split("/")[0].strip()
+        url = (
+            f"https://store.epicgames.com/zh-CN/p/{slug}"
+            if slug
+            else "https://store.epicgames.com/zh-CN/free-games"
+        )
+
+        image_url = ""
+        key_images = element.get("keyImages")
+        if isinstance(key_images, list):
+            preferred = ("OfferImageWide", "DieselStoreFrontWide", "Thumbnail", "VaultClosed")
+            for ptype in preferred:
+                for img in key_images:
+                    if isinstance(img, dict) and img.get("type") == ptype and img.get("url"):
+                        image_url = str(img["url"]).strip()
+                        break
+                if image_url:
+                    break
+            if not image_url:
+                for img in key_images:
+                    if isinstance(img, dict) and img.get("url"):
+                        image_url = str(img["url"]).strip()
+                        break
+
+        price_info = (element.get("price") or {}).get("totalPrice") or {}
+        fmt_price = (price_info.get("fmtPrice") or {}) if isinstance(price_info, dict) else {}
+        original_price = str(fmt_price.get("originalPrice") or "").strip()
+
+        lines = ["平台: Epic Games"]
+        if original_price and original_price not in {"0", "¥0.00", "$0.00"}:
+            lines.append(f"原价: {original_price}")
+        if end_ts:
+            lines.append(f"截止时间: {self._format_time(end_ts)}")
+        desc = str(element.get("description") or "").strip()
+        if desc:
+            lines.append(f"简介: {self._summarize_text(desc, 160)}")
+
+        return NewsItem(
+            gid=f"epic_free:{item_id}:{start_ts}",
+            title=f"[Epic 限免] {title}",
+            url=url,
+            contents="\n".join(lines),
+            date=start_ts,
+            appid="free_games",
+            image_url=image_url,
+            image_candidates=(image_url,) if image_url else (),
+        )
+
+    async def _fetch_epic_free_game_items(self) -> list[NewsItem] | None:
+        if not self._client or not self._epic_free_games_enabled():
+            return []
+        try:
+            resp = await self._request_with_network_fallback(
+                "GET",
+                EPIC_FREE_GAMES_API,
+                timeout=10,
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+        except Exception as exc:
+            self._log_warn("epic_free_games", "request failed", error=self._exc_text(exc))
+            return None
+
+        elements = (
+            payload.get("data", {})
+            .get("Catalog", {})
+            .get("searchStore", {})
+            .get("elements", [])
+            if isinstance(payload, dict)
+            else []
+        )
+        if not isinstance(elements, list):
+            return []
+
+        now_ts = int(time.time())
+        items: list[NewsItem] = []
+        for elem in elements:
+            if not isinstance(elem, dict):
+                continue
+            news_item = self._epic_element_to_news(elem, now_ts)
+            if news_item is not None:
+                items.append(news_item)
+        return items
+
+    async def _fetch_steam_free_game_items(self) -> list[NewsItem] | None:
         if not self._client or not self._free_games_enabled():
             return []
         try:
@@ -679,17 +839,14 @@ class DataFetchMixin:
             resp.raise_for_status()
             payload = resp.json()
         except Exception as exc:
-            self._save_free_games_observation(None)
             self._log_warn("free_games", "request failed", error=self._exc_text(exc))
             return None
         if isinstance(payload, dict):
             if self._is_no_active_free_games_payload(payload):
-                self._save_free_games_observation([])
                 return []
             payload = self._extract_free_games_payload_list(payload)
 
         if not isinstance(payload, list):
-            self._save_free_games_observation(None)
             self._log_warn("free_games", "unexpected payload", payload_type=type(payload).__name__)
             return None
 
@@ -698,7 +855,6 @@ class DataFetchMixin:
             if isinstance(entry, dict) and self._is_free_game_active(entry)
         ]
         if not active_entries:
-            self._save_free_games_observation([])
             return []
 
         open_urls: list[str] = []
@@ -745,7 +901,7 @@ class DataFetchMixin:
                 if clean_name:
                     official_names[appid] = clean_name
 
-        items = [
+        return [
             self._free_game_entry_to_news(
                 entry,
                 official_name=official_names.get(self._extract_free_game_appid(entry), ""),
@@ -753,10 +909,36 @@ class DataFetchMixin:
             )
             for entry in enriched_entries
         ]
-        items = self._normalize_news_items(items)
-        items.sort(key=lambda item: (item.date, item.title), reverse=True)
-        self._save_free_games_observation(items)
-        return items
+
+    async def _fetch_free_game_items(self) -> list[NewsItem] | None:
+        if not self._client or not self._free_games_enabled():
+            return []
+        steam_task = self._fetch_steam_free_game_items()
+        epic_task = (
+            self._fetch_epic_free_game_items()
+            if self._epic_free_games_enabled()
+            else None
+        )
+        if epic_task is not None:
+            steam_items, epic_items = await asyncio.gather(steam_task, epic_task)
+        else:
+            steam_items = await steam_task
+            epic_items = []
+
+        if steam_items is None and (epic_task is None or epic_items is None):
+            self._save_free_games_observation(None)
+            return None
+
+        combined: list[NewsItem] = []
+        if steam_items:
+            combined.extend(steam_items)
+        if epic_items:
+            combined.extend(epic_items)
+
+        combined = self._normalize_news_items(combined)
+        combined.sort(key=lambda item: (item.date, item.title), reverse=True)
+        self._save_free_games_observation(combined)
+        return combined
 
     @staticmethod
     def _is_no_active_free_games_payload(payload: dict[str, Any]) -> bool:

@@ -61,6 +61,44 @@ class FreeGamesHistoryTest(unittest.TestCase):
         self.assertIn("Game One", message)
         self.assertIn("暂无记录", message)
 
+    def test_epic_element_to_news_parses_active_free_offer(self):
+        element = {
+            "id": "epic-123",
+            "title": "Monument Valley 3",
+            "description": "Embark on a new voyage.",
+            "productSlug": "monument-valley-3-e8f642",
+            "keyImages": [
+                {"type": "OfferImageWide", "url": "https://cdn1.epicgames.com/offer/mv3.jpg"}
+            ],
+            "price": {"totalPrice": {"fmtPrice": {"originalPrice": "¥68.00"}}},
+            "promotions": {
+                "promotionalOffers": [
+                    {
+                        "promotionalOffers": [
+                            {
+                                "startDate": "2026-12-27T16:00:00.000Z",
+                                "endDate": "2026-12-28T16:00:00.000Z",
+                                "discountSetting": {"discountPercentage": 0},
+                            }
+                        ]
+                    }
+                ]
+            },
+        }
+        now_ts = self.plugin._parse_iso_ts("2026-12-28T00:00:00.000Z")
+        item = self.plugin._epic_element_to_news(element, now_ts)
+        self.assertIsNotNone(item)
+        self.assertEqual(item.title, "[Epic 限免] Monument Valley 3")
+        self.assertEqual(item.url, "https://store.epicgames.com/zh-CN/p/monument-valley-3-e8f642")
+        self.assertEqual(item.image_url, "https://cdn1.epicgames.com/offer/mv3.jpg")
+        self.assertIn("Epic Games", item.contents)
+        self.assertIn("¥68.00", item.contents)
+        self.assertTrue(self.plugin._is_allowed_image_url(item.image_url))
+
+        # Expired offer should be ignored
+        after_end = self.plugin._parse_iso_ts("2026-12-29T00:00:00.000Z")
+        self.assertIsNone(self.plugin._epic_element_to_news(element, after_end))
+
 
 if __name__ == "__main__":
     unittest.main()

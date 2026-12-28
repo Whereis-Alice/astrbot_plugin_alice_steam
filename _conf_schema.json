@@ -215,6 +215,12 @@
         "default": false,
         "hint": "全局免费领取总开关：关闭时任何会话卡片都不能推送；开启后再由会话卡片的免费领取选项控制各会话"
       },
+      "epic_free_games_enable": {
+        "description": "同时监控 Epic 限时免费游戏",
+        "type": "bool",
+        "default": true,
+        "hint": "在全局免费领取总开关开启时，额外从 Epic Games 官方接口获取限时免费游戏（含每周免费与节假日每日喜加一）"
+      },
       "free_games_manual_only_when_no_news": {
         "description": "无普通更新时仅返回免费领取分区",
         "type": "bool",
